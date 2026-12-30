@@ -3,53 +3,25 @@ use std::borrow::Cow;
 use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
 
-use super::cli_schema::SpatialVaryingCoefficientProjectArgs;
 use super::{
-    bayes::spatial_varying_coefficient,
+    bayes::{spatial_varying_coefficient, SpatialVaryingCoefficientArgs},
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError,
+    CliError, InProject,
 };
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.spatial-varying-coefficient-csv;version=1";
 const IMPLEMENTATION_IDENTITY: &str = "marklab-project-spatial-varying-coefficient-pymc-node-v1";
 
-pub(super) fn run(args: SpatialVaryingCoefficientProjectArgs) -> Result<(), CliError> {
-    let SpatialVaryingCoefficientProjectArgs {
-        project: project_path,
-        input: input_path,
-        global_predictor_name,
-        spatial_predictor_name,
-        intercept_prior_mean,
-        intercept_prior_sd,
-        coefficient_prior_sd,
-        amplitude_prior_sd,
-        length_scale_prior_sd_um,
-        known_noise_sd,
-        jitter,
-        nuts,
-        timeout_seconds,
-        out: output_path,
-    } = args;
-    let sampling = nuts.spec();
+pub(super) fn run(args: InProject<SpatialVaryingCoefficientArgs>) -> Result<(), CliError> {
     const LABEL: &str = "spatial coefficient input";
-    let source = Source::identify(input_path.clone(), INPUT_KIND)?;
-    let input_path_identity = input_path.to_string_lossy().into_owned().into_bytes();
-    let prepared = spatial_varying_coefficient::prepare(
-        crate::bayes::spatial_varying_coefficient::Parameters {
-            input_path,
-            global_predictor_name,
-            spatial_predictor_name,
-            intercept_prior_mean,
-            intercept_prior_sd,
-            coefficient_prior_sd,
-            amplitude_prior_sd,
-            length_scale_prior_sd_um,
-            known_noise_sd,
-            jitter,
-            sampling,
-            timeout_seconds,
-        },
-    )?;
+    let InProject {
+        project: project_path,
+        command: mut arguments,
+    } = args;
+    let source = Source::identify(arguments.input.clone(), INPUT_KIND)?;
+    let input_path_identity = arguments.input.to_string_lossy().into_owned().into_bytes();
+    let output_path = std::mem::take(&mut arguments.out);
+    let prepared = spatial_varying_coefficient::prepare(arguments)?;
     source.ensure_unchanged(LABEL)?;
     let contract = NodeContract {
         id: "spatial-varying-coefficient",

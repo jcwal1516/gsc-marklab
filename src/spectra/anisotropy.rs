@@ -40,12 +40,44 @@ struct AnisotropyTensor {
     xx: f64,
     xy: f64,
     yy: f64,
+    /// Bound on the error of every component.
+    error: f64,
 }
 
 impl AnisotropyTensor {
-    fn accumulate_whitened(&mut self, kx: f64, ky: f64, power: f64, baseline: f64) {
+    /// `power_error` bounds the errors of the power and of its baseline.
+    fn accumulate_whitened(
+        &mut self,
+        kx: f64,
+        ky: f64,
+        power: f64,
+        baseline: f64,
+        power_error: f64,
+    ) {
         let whitened_excess = power / baseline.max(f64::EPSILON) - 1.0;
         self.accumulate_weight(kx, ky, whitened_excess.max(0.0));
+        let whitened = power / baseline.max(f64::EPSILON);
+        let upper = (power + power_error) / (baseline - power_error).max(f64::EPSILON);
+        let lower = (power - power_error).max(0.0) / (baseline + power_error).max(f64::EPSILON);
+        let weight_error = (upper - whitened).max(whitened - lower) + 4.0 * f64::EPSILON * whitened;
+        self.error += weight_error * (kx * kx + ky * ky);
+    }
+
+    /// Bound on the error of the readout's index.
+    fn index_error(self, modes: usize) -> f64 {
+        let scale = self.xx.max(self.yy).max(self.xy.abs());
+        let error = self.error / scale + (modes as f64 + 8.0) * f64::EPSILON;
+        // An entry error moves each eigenvalue of a two by two matrix by at most twice as much.
+        let eigenvalue_error = 2.0 * error;
+        let trace = (self.xx + self.yy) / scale;
+        let delta = ((self.xx - self.yy) / scale).hypot(2.0 * self.xy / scale);
+        let (largest, smallest) = (0.5 * (trace + delta), 0.5 * (trace - delta));
+        let index =
+            |largest: f64, smallest: f64| (largest / smallest.max(f64::EPSILON)).min(1.0e15);
+        let value = index(largest, smallest);
+        let upper = index(largest + eigenvalue_error, smallest - eigenvalue_error);
+        let lower = index(largest - eigenvalue_error, smallest + eigenvalue_error);
+        (upper - value).max(value - lower)
     }
 
     fn accumulate_weight(&mut self, kx: f64, ky: f64, weight: f64) {
@@ -86,7 +118,7 @@ impl AnisotropyTensor {
 #[cfg(test)]
 use crate::common::stats::median_average_even;
 #[cfg(test)]
-use crate::permutation::{labels::permute_fixed_count, stratified::permute_within_strata};
+use crate::permutation::labels::permute_fixed_count;
 #[cfg(test)]
 use crate::spectra::structure_factor::{
     centered_structure_factor, centered_structure_factor_for_marks,
@@ -98,12 +130,16 @@ use crate::{
     data::Pattern,
     errors::{MarklabError, Result},
     geom::length_scales::analysis_effective_length_um,
-    inference::scalar_pvalues::{permutation_p_value, Tail},
+    inference::scalar_pvalues::{
+        permutation_p_value_with_rounding, PermutationTestSpec, Rounded, Tail,
+    },
+    memory_budget::spectrum_phase_cache_modes,
     permutation::{labels::permute_fixed_count_into, stratified::StratifiedPermutationPlan},
     spectra::kgrid::KMode,
     spectra::structure_factor::kernel::{
-        centered_structure_factor_with_prevalence, power_for_selected_modes_into,
-        selected_indices_for_marks_into, total_phase_sums_for_modes, BinaryMarkContext,
+        amplitude_error, benefits_from_phase_cache, centered_structure_factor_with_prevalence,
+        power_for_selected_modes_into, selected_indices_for_marks_into, total_phase_sums_for_modes,
+        BinaryMarkContext, PhaseCache,
     },
 };
 
@@ -180,7 +216,21 @@ pub(crate) fn permutation_whitened_anisotropy(
     let stratified_plan = strata
         .map(|strata| StratifiedPermutationPlan::new(&pattern.mark, strata))
         .transpose()?;
-    let chunk_capacity = k_chunk_modes.min(modes.len());
+    let requested_chunk_capacity = k_chunk_modes.min(modes.len());
+    let cached_modes = spectrum_phase_cache_modes(pattern.len(), requested_chunk_capacity);
+    let benefits =
+        |repeats| benefits_from_phase_cache(mark_context.selected_count(), pattern.len(), repeats);
+    // Every extra chunk draws all label permutations again, so a cache that forces smaller chunks
+    // must also save more phases per chunk than that costs.
+    let use_cache = cached_modes > 0
+        && benefits(n_permutations)
+        && (cached_modes == requested_chunk_capacity || benefits(cached_modes));
+    let chunk_capacity = if use_cache {
+        cached_modes
+    } else {
+        requested_chunk_capacity
+    };
+    let mut phase_cache = use_cache.then(|| PhaseCache::new(pattern.len(), chunk_capacity));
     let mut permutation_powers = F64Matrix::zeros(n_permutations, chunk_capacity)
         .ok_or_else(|| MarklabError::Compute("invalid anisotropy chunk dimensions".into()))?;
     observe_chunk_storage(&permutation_powers, modes.len());
@@ -197,9 +247,15 @@ pub(crate) fn permutation_whitened_anisotropy(
     );
     let mut baseline_values = Vec::with_capacity(n_permutations + 1);
     let mut tensors = vec![AnisotropyTensor::default(); n_permutations + 1];
-    for mode_chunk in modes.chunks(k_chunk_modes) {
-        total_phase_sums_for_modes(pattern, mode_chunk, &mut total_phase_sums)
-            .ok_or_else(|| MarklabError::Compute("anisotropy mode chunk is invalid".into()))?;
+    let amplitude_error = amplitude_error(pattern, &modes, 1.0, 0.0);
+    for mode_chunk in modes.chunks(chunk_capacity) {
+        match &mut phase_cache {
+            Some(phases) => phases
+                .prepare(pattern, mode_chunk)
+                .map(|()| phases.total_phase_sums_into(&mut total_phase_sums)),
+            None => total_phase_sums_for_modes(pattern, mode_chunk, &mut total_phase_sums),
+        }
+        .ok_or_else(|| MarklabError::Compute("anisotropy mode chunk is invalid".into()))?;
         observed.clear();
         for mode in mode_chunk {
             observed.push(
@@ -232,15 +288,21 @@ pub(crate) fn permutation_whitened_anisotropy(
                 mark_context.use_unmarked_subset(),
                 &mut selected_indices,
             )
-            .and_then(|()| {
-                power_for_selected_modes_into(
+            .and_then(|()| match &phase_cache {
+                Some(phases) => phases.binary_powers_into(
+                    &selected_indices,
+                    mark_context,
+                    &total_phase_sums,
+                    &mut powers_scratch,
+                ),
+                None => power_for_selected_modes_into(
                     pattern,
                     mode_chunk,
                     &total_phase_sums,
                     &selected_indices,
                     mark_context,
                     &mut powers_scratch,
-                )
+                ),
             })
             .ok_or_else(|| {
                 MarklabError::Compute(format!(
@@ -258,23 +320,33 @@ pub(crate) fn permutation_whitened_anisotropy(
                     .iter_rows()
                     .map(|powers| powers[mode_index]),
             );
-            accumulate_run_tensors(mode, &baseline_values, &mut tensors)?;
+            accumulate_run_tensors(mode, &baseline_values, amplitude_error, &mut tensors)?;
         }
     }
 
     let Some(observed_readout) = tensors[0].readout() else {
         return Ok(None);
     };
-    let Some(null) = tensors
-        .into_iter()
-        .skip(1)
-        .map(AnisotropyTensor::readout)
-        .map(|readout| readout.map(|value| value.index))
-        .collect::<Option<Vec<_>>>()
-    else {
+    let rounded = |tensor: AnisotropyTensor| {
+        tensor.readout().map(|readout| Rounded {
+            value: readout.index,
+            error: tensor.index_error(modes.len()),
+        })
+    };
+    let Some((observed_index, null)) = rounded(tensors[0]).zip(
+        tensors[1..]
+            .iter()
+            .copied()
+            .map(rounded)
+            .collect::<Option<Vec<_>>>(),
+    ) else {
         return Ok(None);
     };
-    let p_value = permutation_p_value(observed_readout.index, &null, Tail::OneSidedHigh, alpha)?;
+    let p_value = permutation_p_value_with_rounding(
+        observed_index,
+        &null,
+        PermutationTestSpec::for_alpha(Tail::OneSidedHigh, alpha)?,
+    )?;
 
     Ok(Some(PermutationAnisotropy {
         readout: observed_readout,
@@ -285,13 +357,17 @@ pub(crate) fn permutation_whitened_anisotropy(
 fn accumulate_run_tensors(
     mode: &KMode,
     values: &[f64],
+    amplitude_error: f64,
     tensors: &mut [AnisotropyTensor],
 ) -> Result<()> {
     let baselines = leave_one_out_medians(values).ok_or_else(|| {
         MarklabError::Compute("anisotropy leave-one-out baseline is undefined".into())
     })?;
+    let largest = values.iter().copied().fold(0.0_f64, f64::max);
+    let power_error =
+        (2.0 * largest.sqrt() + amplitude_error) * amplitude_error + 4.0 * f64::EPSILON * largest;
     for ((tensor, power), baseline) in tensors.iter_mut().zip(values).zip(baselines) {
-        tensor.accumulate_whitened(mode.kx, mode.ky, *power, baseline);
+        tensor.accumulate_whitened(mode.kx, mode.ky, *power, baseline, power_error);
     }
     Ok(())
 }
@@ -364,10 +440,16 @@ pub(crate) fn permutation_whitened_anisotropy_dense_reference(
     for (permutation_index, powers) in permutation_powers.iter_mut().enumerate() {
         let permutation_seed = derive_seed(seed, SeedEndpoint::Anisotropy, permutation_index);
         let labels = if let Some(strata) = strata {
-            permute_within_strata(&pattern.mark, strata, permutation_seed)
+            let mut labels = Vec::new();
+            StratifiedPermutationPlan::new(&pattern.mark, strata)?.permute_into(
+                permutation_seed,
+                &mut labels,
+                &mut Vec::new(),
+            )?;
+            labels
         } else {
-            permute_fixed_count(pattern.len(), pattern.n_marked(), permutation_seed)
-        }?;
+            permute_fixed_count(pattern.len(), pattern.n_marked(), permutation_seed)?
+        };
         for (mode_index, mode) in modes.iter().enumerate() {
             let Some(power) =
                 centered_structure_factor_for_marks(pattern, &labels, mode.kx, mode.ky)
@@ -402,11 +484,17 @@ pub(crate) fn permutation_whitened_anisotropy_dense_reference(
         return Ok(None);
     };
     let readout = readouts[0];
-    let null = readouts[1..]
-        .iter()
-        .map(|value| value.index)
-        .collect::<Vec<_>>();
-    let p_value = permutation_p_value(readout.index, &null, Tail::OneSidedHigh, alpha)?;
+    // Translated or mirrored labels tie in exact arithmetic but round apart.
+    let rounded = |readout: &AnisotropyReadout| Rounded {
+        value: readout.index,
+        error: 1.0e-9 * readout.index,
+    };
+    let null = readouts[1..].iter().map(rounded).collect::<Vec<_>>();
+    let p_value = permutation_p_value_with_rounding(
+        rounded(&readout),
+        &null,
+        PermutationTestSpec::for_alpha(Tail::OneSidedHigh, alpha)?,
+    )?;
     Ok(Some(PermutationAnisotropy { readout, p_value }))
 }
 
@@ -435,37 +523,38 @@ mod tests {
         }
     }
 
+    // Three of nine cells are selected, so seven permutations use the phase cache and five do not.
     #[test]
     fn chunked_anisotropy_matches_dense_reference_and_bounds_storage() {
         let pattern = test_pattern();
-        let expected =
-            permutation_whitened_anisotropy_dense_reference(&pattern, 3, 7, 912_345, 0.25, None)
-                .expect("dense reference")
-                .expect("anisotropy available");
-
-        for chunk_size in [1, 3, 1_000] {
-            reset_chunk_observation();
-            let actual = permutation_whitened_anisotropy(
+        for n_permutations in [5, 7] {
+            let expected = permutation_whitened_anisotropy_dense_reference(
                 &pattern,
+                3,
+                n_permutations,
+                912_345,
+                0.25,
                 None,
-                AnisotropyPermutationOptions {
-                    low_k_radius: 3,
-                    n_permutations: 7,
-                    seed: 912_345,
-                    alpha: 0.25,
-                    k_chunk_modes: chunk_size,
-                    n_marked: pattern.n_marked(),
-                    max_scale_um: f64::INFINITY,
-                },
             )
-            .expect("chunked anisotropy")
+            .expect("dense reference")
             .expect("anisotropy available");
-            assert_eq!(actual, expected);
-            let (rows, largest_columns, mode_count) = last_chunk_storage_dimensions();
-            assert_eq!(rows, 7);
-            assert!(largest_columns <= chunk_size.min(mode_count));
-            if chunk_size < mode_count {
-                assert!(largest_columns < mode_count);
+
+            for chunk_size in [1, 3, 1_000] {
+                reset_chunk_observation();
+                let actual = permutation_whitened_anisotropy(
+                    &pattern,
+                    None,
+                    chunk_test_options(&pattern, n_permutations, chunk_size),
+                )
+                .expect("chunked anisotropy")
+                .expect("anisotropy available");
+                assert_eq!(actual, expected);
+                let (rows, largest_columns, mode_count) = last_chunk_storage_dimensions();
+                assert_eq!(rows, n_permutations);
+                assert!(largest_columns <= chunk_size.min(mode_count));
+                if chunk_size < mode_count {
+                    assert!(largest_columns < mode_count);
+                }
             }
         }
     }
@@ -474,34 +563,44 @@ mod tests {
     fn chunked_stratified_anisotropy_matches_dense_reference() {
         let pattern = test_pattern();
         let strata = [0_u32, 0, 0, 1, 1, 1, 2, 2, 2];
-        let expected = permutation_whitened_anisotropy_dense_reference(
-            &pattern,
-            3,
-            7,
-            912_345,
-            0.25,
-            Some(&strata),
-        )
-        .expect("dense reference")
-        .expect("anisotropy available");
-
-        for chunk_size in [1, 4, 1_000] {
-            let actual = permutation_whitened_anisotropy(
+        for n_permutations in [5, 7] {
+            let expected = permutation_whitened_anisotropy_dense_reference(
                 &pattern,
+                3,
+                n_permutations,
+                912_345,
+                0.25,
                 Some(&strata),
-                AnisotropyPermutationOptions {
-                    low_k_radius: 3,
-                    n_permutations: 7,
-                    seed: 912_345,
-                    alpha: 0.25,
-                    k_chunk_modes: chunk_size,
-                    n_marked: pattern.n_marked(),
-                    max_scale_um: f64::INFINITY,
-                },
             )
-            .expect("chunked anisotropy")
+            .expect("dense reference")
             .expect("anisotropy available");
-            assert_eq!(actual, expected);
+
+            for chunk_size in [1, 4, 1_000] {
+                let actual = permutation_whitened_anisotropy(
+                    &pattern,
+                    Some(&strata),
+                    chunk_test_options(&pattern, n_permutations, chunk_size),
+                )
+                .expect("chunked anisotropy")
+                .expect("anisotropy available");
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    fn chunk_test_options(
+        pattern: &Pattern,
+        n_permutations: usize,
+        k_chunk_modes: usize,
+    ) -> AnisotropyPermutationOptions {
+        AnisotropyPermutationOptions {
+            low_k_radius: 3,
+            n_permutations,
+            seed: 912_345,
+            alpha: 0.25,
+            k_chunk_modes,
+            n_marked: pattern.n_marked(),
+            max_scale_um: f64::INFINITY,
         }
     }
 
@@ -527,6 +626,7 @@ mod tests {
                         shell_index: 0,
                     },
                     &values,
+                    0.0,
                     &mut tensors,
                 )
                 .unwrap();
@@ -572,7 +672,7 @@ mod tests {
             shell_index: 1,
         };
         let mut tensors = vec![super::AnisotropyTensor::default(); 5];
-        super::accumulate_run_tensors(&mode, &[1.; 5], &mut tensors).unwrap();
+        super::accumulate_run_tensors(&mode, &[1.; 5], 0.0, &mut tensors).unwrap();
         assert!(tensors.into_iter().all(|tensor| tensor.readout().is_none()));
     }
 

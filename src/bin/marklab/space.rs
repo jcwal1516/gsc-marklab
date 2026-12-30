@@ -1,5 +1,4 @@
 use std::{
-    fs,
     io::Write,
     path::{Path, PathBuf},
 };
@@ -15,7 +14,9 @@ use marklab::space::{
 };
 use marklab::MarklabError;
 
-use super::exclusive_file_output::{publish_exclusive_file, ExclusiveFileError};
+use super::exclusive_file_output::{
+    publish_exclusive_file, require_new_outputs, ExclusiveFileError, NewOutputError,
+};
 use super::exclusive_json_output::{publish_pretty_json, ExclusiveJsonOutputError};
 
 mod tables;
@@ -729,15 +730,11 @@ fn describe() -> serde_json::Value {
 }
 
 fn require_new(out: &Path, tables: &[Option<&Path>]) -> marklab::Result<()> {
-    for path in std::iter::once(out).chain(tables.iter().flatten().copied()) {
-        if fs::symlink_metadata(path).is_ok() {
-            return Err(MarklabError::Config(format!(
-                "output already exists: {}",
-                path.display()
-            )));
-        }
-    }
-    Ok(())
+    let outputs = std::iter::once(out).chain(tables.iter().flatten().copied());
+    require_new_outputs(outputs).map_err(|error| match error {
+        NewOutputError::Rejected(message) => MarklabError::Config(message),
+        NewOutputError::Io { path, source } => MarklabError::Io { path, source },
+    })
 }
 
 fn publish(path: &Path, result: &impl serde::Serialize) -> marklab::Result<()> {
@@ -754,7 +751,7 @@ fn publish(path: &Path, result: &impl serde::Serialize) -> marklab::Result<()> {
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> marklab::Result<()> {
-    publish_exclusive_file(path, "space", false, |file| file.write_all(bytes)).map_err(|error| {
+    publish_exclusive_file(path, "space", true, |file| file.write_all(bytes)).map_err(|error| {
         match error {
             ExclusiveFileError::OutputExists => {
                 MarklabError::Config(format!("output already exists: {}", path.display()))
@@ -775,5 +772,40 @@ fn space_error(error: SpaceError) -> MarklabError {
     match error {
         SpaceError::Resource(message) => MarklabError::Compute(message),
         SpaceError::Invalid(message) | SpaceError::Io(message) => MarklabError::Config(message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use crate::command_tree::tests::run_line;
+
+    #[test]
+    fn space_tables_create_their_directory_like_the_result() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("request.json"),
+            r#"{"format": "marklab.space_request", "version": 1, "objects": ["type"],
+                "source": {"kind": "inline",
+                    "channels": [{"id": "type", "label": "type", "kind": "categorical",
+                        "unit": "categorical", "measurement_status": "measured",
+                        "provenance": "synthetic", "levels": ["A", "B"]}],
+                    "specimens": [{"specimen_id": "s", "coordinate_frame_id": "s-um",
+                        "window": {"type": "MultiPolygon", "coordinates":
+                            [[[[-1, -1], [2, -1], [2, 2], [-1, 2], [-1, -1]]]]},
+                        "cell_ids": ["c0", "c1"], "coordinates_um": [[0, 0], [1, 0]],
+                        "observations": {"type": [0, 1]}}]},
+                "census": {"radii_um": [1], "seed": 1, "seed_cell_ids": {"s": [["c0"]]}}}"#,
+        )
+        .unwrap();
+        run_line(
+            directory.path(),
+            "space census --request @request.json --out @new/result.json --table @tables/discs.csv",
+        )
+        .unwrap();
+        assert!(directory.path().join("new/result.json").is_file());
+        let table = fs::read_to_string(directory.path().join("tables/discs.csv")).unwrap();
+        assert_eq!(table.lines().count(), 2, "{table}");
     }
 }

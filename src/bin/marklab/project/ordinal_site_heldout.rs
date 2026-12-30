@@ -4,20 +4,21 @@ use marklab_bayes::OrdinalSiteHeldoutComparison;
 use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
 
-use super::cli_schema::ModelProjectArgs;
 use super::{
     bayes,
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError,
+    CliError, InProject,
 };
 
 const INPUT_KIND: &str = "application/vnd.marklab.source.ordinal-site-heldout+csv;version=1";
 
-pub(super) fn run(args: ModelProjectArgs<bayes::OrdinalHeldoutArgs>) -> Result<(), CliError> {
-    let ModelProjectArgs {
-        model,
+pub(super) fn run(args: InProject<bayes::Fit<bayes::OrdinalHeldoutArgs>>) -> Result<(), CliError> {
+    let InProject {
         project: project_path,
-        out: output_path,
+        command: bayes::Fit {
+            model,
+            out: output_path,
+        },
     } = args;
     const LABEL: &str = "ordinal heldout source";
     let source = Source::identify(model.input.clone(), INPUT_KIND)?;

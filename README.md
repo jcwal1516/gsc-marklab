@@ -58,11 +58,12 @@ See also [Jackson breast cancer Max-T](docs/validation-jackson.md) and the
 
 ## Use your own data
 
-`analyze` needs a GeoJSON mask and CSV/Parquet rows in the same frame.
+`analyze` needs a GeoJSON MultiPolygon mask and CSV/Parquet rows in the same frame.
 Required columns are `x_um`, `y_um`, `mark` (0/1), `case_id`, `timepoint`, `protein`,
 `valid_tumor` and `valid_ihc`. Keep all in-mask rows for QC. Marklab filters by mask,
-both flags, internal controls, artifacts and tissue viability. The example stratifies by
-`qc_bin` and `component_id`. Keep patient data and results outside the checkout.
+both flags, internal controls, artifacts and tissue viability. The example and default
+configurations also need `qc_bin` and `component_id`. Without them set
+`permutation.stratified = false`. Keep patient data and results outside the checkout.
 
 Use `target/release/marklab --help` or `export PATH="$PWD/target/release:$PATH"`.
 Compare matching `case_id` and `protein` with `pre`/`post` timepoints.

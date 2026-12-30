@@ -17,7 +17,6 @@ mod cli_file_contract;
 mod config_v02;
 mod coordinate_frames;
 mod data_hierarchy;
-mod diagnostics_interfaces;
 mod identifier_and_position_rule_cli;
 mod identifier_rule;
 mod measurement_status;

@@ -1,9 +1,15 @@
-use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+
+use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use super::{
     backend, bayes, bayes_advanced, causal, causal_model, cohort, graph, longitudinal,
     multimodal_model, neural, numerics, pathology, policy, project, registration, space, spatial3d,
     spatial3d_model, study, topology,
+};
+use super::{
+    cli_error::{into_marklab_error, CliError},
+    exclusive_file_output::require_new_outputs,
 };
 
 #[derive(Parser)]
@@ -187,5 +193,89 @@ fn execute(command: BinaryCommand) -> marklab::Result<()> {
 }
 
 pub(crate) fn run() -> marklab::Result<()> {
-    execute(Cli::parse().command)
+    run_matches(&Cli::command().get_matches())
+}
+
+fn run_matches(matches: &ArgMatches) -> marklab::Result<()> {
+    let cli = Cli::from_arg_matches(matches)
+        .unwrap_or_else(|error| error.format(&mut Cli::command()).exit());
+    if publishes_one_new_file(&cli.command) {
+        require_new_result(matches).map_err(into_marklab_error)?;
+    }
+    execute(cli.command)
+}
+
+/// The groups that launch workers. `project` is absent because it stores each result before
+/// publishing it, and the other commands because their `--out` may be an existing directory or
+/// because they check it themselves.
+fn publishes_one_new_file(command: &BinaryCommand) -> bool {
+    match command {
+        BinaryCommand::Bayes { .. }
+        | BinaryCommand::Causal { .. }
+        | BinaryCommand::Neural { .. }
+        | BinaryCommand::Registration { .. }
+        | BinaryCommand::Spatial3d { .. }
+        | BinaryCommand::Topology { .. } => true,
+        BinaryCommand::Multimodal { command } => matches!(command, MultimodalCommand::Models(_)),
+        BinaryCommand::Pathology { command } => {
+            matches!(command, pathology::PathologyCommand::RegionalAssay { .. })
+        }
+        _ => false,
+    }
+}
+
+/// Refuse a taken `--out` before a worker spends up to an hour on a result that cannot be saved.
+fn require_new_result(matches: &ArgMatches) -> Result<(), CliError> {
+    let mut leaf = matches;
+    while let Some((_, nested)) = leaf.subcommand() {
+        leaf = nested;
+    }
+    let out = leaf.get_one::<PathBuf>("out").map(PathBuf::as_path);
+    Ok(require_new_outputs(out)?)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::{fs, path::Path};
+
+    use super::*;
+
+    /// Run `marklab <line>`, resolving every `@name` word inside `directory`.
+    pub(crate) fn run_line(directory: &Path, line: &str) -> Result<(), String> {
+        let words = line
+            .split_whitespace()
+            .map(|word| match word.strip_prefix('@') {
+                Some(name) => directory.join(name).to_str().unwrap().to_owned(),
+                None => word.to_owned(),
+            });
+        let matches = Cli::command()
+            .try_get_matches_from(std::iter::once("marklab".to_owned()).chain(words))
+            .map_err(|error| error.to_string())?;
+        run_matches(&matches).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn worker_commands_refuse_an_existing_output_before_reading_their_input() {
+        let directory = tempfile::tempdir().unwrap();
+        let taken = directory.path().join("taken.json");
+        fs::write(&taken, "kept").unwrap();
+        for line in [
+            "bayes grouped-conformal --input @missing --alpha 0.1 --l2-penalty 1 \
+             --timeout-seconds 1",
+            "bayes hmc-normal --input @missing",
+            "causal observational --input @missing",
+            "multimodal pcca --input @missing",
+            "multimodal joint-embedding fit --input @missing",
+            "neural point-process --input @missing",
+            "pathology regional-assay --recipe @missing",
+            "registration svf --input @missing",
+            "spatial3d clone-models --input @missing",
+            "topology validate",
+        ] {
+            let error =
+                run_line(directory.path(), &format!("{line} --out @taken.json")).expect_err(line);
+            assert!(error.contains("output already exists: "), "{line}: {error}");
+            assert_eq!(fs::read(&taken).unwrap(), b"kept", "{line}");
+        }
+    }
 }

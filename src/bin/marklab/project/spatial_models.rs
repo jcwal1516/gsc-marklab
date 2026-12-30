@@ -1,35 +1,35 @@
 use super::durable;
 
 use super::{
-    bayes, ArbitraryWindowIppFitProjectArgs, ArbitraryWindowIppFitResult,
-    ArbitraryWindowIppLikelihoodResult, ArbitraryWindowIppProjectArgs,
-    ArbitraryWindowLgcpFitProjectArgs, CliError, Codec, ContentDigest, Cow, InProject,
-    NodeContract, NodeError, ReplicatedArbitraryWindowLgcpFitProjectArgs,
-    ReplicatedArbitraryWindowLgcpInferredKernelProjectArgs, Source, SourceNode,
+    bayes, ArbitraryWindowIppFitResult, ArbitraryWindowIppLikelihoodResult, CliError, Codec,
+    ContentDigest, Cow, InProject, NodeContract, NodeError, Source, SourceNode,
     StaticBackendWorkflow, MAXIMUM_INPUT_BYTES,
 };
 
 pub(super) fn run_arbitrary_window_ipp(
-    args: ArbitraryWindowIppProjectArgs,
+    args: InProject<bayes::ArbitraryWindowIppLikelihoodArgs>,
 ) -> Result<(), CliError> {
-    let ArbitraryWindowIppProjectArgs {
+    let InProject {
         project: project_path,
-        inputs:
-            bayes::ArbitraryWindowInputArgs {
-                events: events_path,
-                quadrature: quadrature_path,
-                window: window_path,
+        command:
+            bayes::ArbitraryWindowIppLikelihoodArgs {
+                inputs:
+                    bayes::ArbitraryWindowInputArgs {
+                        events: events_path,
+                        quadrature: quadrature_path,
+                        window: window_path,
+                    },
+                intercept,
+                coefficient,
+                limits:
+                    bayes::ArbitraryWindowLimitArgs {
+                        maximum_events,
+                        maximum_quadrature_nodes,
+                    },
+                maximum_work,
+                maximum_retained_bytes,
+                out: output_path,
             },
-        intercept,
-        coefficient,
-        limits:
-            bayes::ArbitraryWindowLimitArgs {
-                maximum_events,
-                maximum_quadrature_nodes,
-            },
-        maximum_work,
-        maximum_retained_bytes,
-        out: output_path,
     } = args;
     const LABEL: &str = "arbitrary-window IPP source";
     let sources = Source::identify_all(
@@ -98,38 +98,24 @@ pub(super) fn run_arbitrary_window_ipp(
 }
 
 pub(super) fn run_arbitrary_window_ipp_fit(
-    args: ArbitraryWindowIppFitProjectArgs,
+    args: InProject<bayes::ArbitraryWindowIppFitArgs>,
 ) -> Result<(), CliError> {
-    let ArbitraryWindowIppFitProjectArgs {
-        project: project_path,
-        inputs,
-        priors,
-        nuts,
-        limits,
-        maximum_draw_node_work,
-        timeout_seconds,
-        out: output_path,
-    } = args;
     const LABEL: &str = "arbitrary-window IPP fit source";
+    let InProject {
+        project: project_path,
+        command: mut arguments,
+    } = args;
     let backend = StaticBackendWorkflow::PymcArbitraryWindowIpp.descriptor();
     let sources = Source::identify_all(
-        [inputs.events, inputs.quadrature, inputs.window],
+        [
+            arguments.inputs.events.clone(),
+            arguments.inputs.quadrature.clone(),
+            arguments.inputs.window.clone(),
+        ],
         backend.input_kinds,
     )?;
-    let prepared = bayes::prepare_arbitrary_window_ipp_fit(
-        bayes::ArbitraryWindowIppFitParameters::from_groups(
-            bayes::ArbitraryWindowInputArgs {
-                events: sources[0].path().to_owned(),
-                quadrature: sources[1].path().to_owned(),
-                window: sources[2].path().to_owned(),
-            },
-            priors,
-            nuts.spec(),
-            &limits,
-            maximum_draw_node_work,
-            timeout_seconds,
-        ),
-    )?;
+    let output_path = std::mem::take(&mut arguments.out);
+    let prepared = bayes::prepare_arbitrary_window_ipp_fit(arguments.into())?;
     Source::ensure_all_unchanged(&sources, LABEL)?;
     let contract = backend.contract(
         &prepared.request.backend,
@@ -156,43 +142,25 @@ pub(super) fn run_arbitrary_window_ipp_fit(
 }
 
 pub(super) fn run_arbitrary_window_lgcp(
-    args: ArbitraryWindowLgcpFitProjectArgs,
+    args: InProject<bayes::ArbitraryWindowLgcpFitArgs>,
 ) -> Result<(), CliError> {
-    let ArbitraryWindowLgcpFitProjectArgs {
-        project: project_path,
-        inputs,
-        priors,
-        field,
-        nuts,
-        limits,
-        maximum_draw_node_work,
-        prediction,
-        timeout_seconds,
-        out: output_path,
-    } = args;
     const LABEL: &str = "arbitrary-window LGCP source";
+    let InProject {
+        project: project_path,
+        command: mut arguments,
+    } = args;
     let backend = StaticBackendWorkflow::PymcArbitraryWindowLgcp.descriptor();
     let sources = Source::identify_all(
         [
-            inputs.events.clone(),
-            inputs.event_membership.clone(),
-            inputs.quadrature.clone(),
-            inputs.window.clone(),
+            arguments.inputs.events.clone(),
+            arguments.inputs.event_membership.clone(),
+            arguments.inputs.quadrature.clone(),
+            arguments.inputs.window.clone(),
         ],
         backend.input_kinds,
     )?;
-    let prepared =
-        bayes::prepare_arbitrary_window_lgcp_fit(crate::bayes::ArbitraryWindowLgcpFitArgs {
-            inputs,
-            priors,
-            field,
-            nuts: nuts.into(),
-            limits,
-            maximum_draw_node_work,
-            prediction,
-            timeout_seconds,
-            out: std::path::PathBuf::new(),
-        })?;
+    let output_path = std::mem::take(&mut arguments.out);
+    let prepared = bayes::prepare_arbitrary_window_lgcp_fit(arguments)?;
     Source::ensure_all_unchanged(&sources, LABEL)?;
     let contract = backend.contract(
         &prepared.request.backend,
@@ -219,34 +187,17 @@ pub(super) fn run_arbitrary_window_lgcp(
 }
 
 pub(super) fn run_replicated_arbitrary_window_lgcp(
-    args: ReplicatedArbitraryWindowLgcpFitProjectArgs,
+    args: InProject<bayes::ReplicatedArbitraryWindowLgcpFitArgs>,
 ) -> Result<(), CliError> {
-    let ReplicatedArbitraryWindowLgcpFitProjectArgs {
-        project: project_path,
-        inputs,
-        priors,
-        field,
-        nuts,
-        limits,
-        maximum_draw_node_work,
-        timeout_seconds,
-        out: output_path,
-    } = args;
     const LABEL: &str = "replicated LGCP source";
+    let InProject {
+        project: project_path,
+        command: mut arguments,
+    } = args;
     let backend = StaticBackendWorkflow::PymcReplicatedArbitraryWindowLgcp.descriptor();
-    let source = Source::identify(inputs.input.clone(), backend.input_kinds[0])?;
-    let prepared = bayes::prepare_replicated_arbitrary_window_lgcp_fit(
-        crate::bayes::ReplicatedArbitraryWindowLgcpFitArgs {
-            inputs,
-            priors,
-            field,
-            nuts: nuts.into(),
-            limits,
-            maximum_draw_node_work,
-            timeout_seconds,
-            out: std::path::PathBuf::new(),
-        },
-    )?;
+    let source = Source::identify(arguments.inputs.input.clone(), backend.input_kinds[0])?;
+    let output_path = std::mem::take(&mut arguments.out);
+    let prepared = bayes::prepare_replicated_arbitrary_window_lgcp_fit(arguments)?;
     source.ensure_unchanged(LABEL)?;
     let contract = backend.contract(
         &prepared.request.backend,
@@ -276,39 +227,18 @@ pub(super) fn run_replicated_arbitrary_window_lgcp(
 }
 
 pub(super) fn run_replicated_arbitrary_window_lgcp_inferred_kernel(
-    args: ReplicatedArbitraryWindowLgcpInferredKernelProjectArgs,
+    args: InProject<bayes::ReplicatedArbitraryWindowLgcpInferredKernelArgs>,
 ) -> Result<(), CliError> {
-    let ReplicatedArbitraryWindowLgcpInferredKernelProjectArgs {
-        project: project_path,
-        inputs,
-        priors,
-        kernel,
-        nuts,
-        limits,
-        maximum_draw_node_work,
-        maximum_kernel_cube_work,
-        maximum_tree_depth,
-        timeout_seconds,
-        out: output_path,
-    } = args;
     const LABEL: &str = "inferred-kernel replicated LGCP source";
+    let InProject {
+        project: project_path,
+        command: mut arguments,
+    } = args;
     let backend =
         StaticBackendWorkflow::PymcReplicatedArbitraryWindowLgcpInferredKernel.descriptor();
-    let source = Source::identify(inputs.input.clone(), backend.input_kinds[0])?;
-    let prepared = bayes::prepare_replicated_arbitrary_window_lgcp_inferred_kernel(
-        crate::bayes::ReplicatedArbitraryWindowLgcpInferredKernelArgs {
-            inputs,
-            priors,
-            kernel,
-            nuts: nuts.into(),
-            limits,
-            maximum_draw_node_work,
-            maximum_kernel_cube_work,
-            maximum_tree_depth,
-            timeout_seconds,
-            out: std::path::PathBuf::new(),
-        },
-    )?;
+    let source = Source::identify(arguments.inputs.input.clone(), backend.input_kinds[0])?;
+    let output_path = std::mem::take(&mut arguments.out);
+    let prepared = bayes::prepare_replicated_arbitrary_window_lgcp_inferred_kernel(arguments)?;
     source.ensure_unchanged(LABEL)?;
     let contract = backend.contract(
         prepared.backend(),

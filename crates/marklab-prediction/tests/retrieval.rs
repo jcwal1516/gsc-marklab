@@ -91,3 +91,31 @@ fn an_index_without_an_active_feature_is_rejected() {
         "{error}"
     );
 }
+
+#[test]
+fn a_padded_query_identity_cannot_slip_past_the_leakage_policy() {
+    for field in ["region_id", "patient_id", "site_id"] {
+        let (training, names, mut query) = inputs(false);
+        let index = build_region_retrieval_index(training, names, 10_000).unwrap();
+        let value = match field {
+            "region_id" => &mut query.region_id,
+            "patient_id" => &mut query.patient_id,
+            _ => &mut query.site_id,
+        };
+        *value = "p1 ".into();
+        let error = retrieve_analogous_regions(
+            index,
+            query,
+            3,
+            RetrievalLeakagePolicy::ExcludeSamePatientAndSite,
+        )
+        .expect_err("padded identity");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "invalid region retrieval: query {field} {}",
+                marklab_core::IDENTIFIER_RULE
+            )
+        );
+    }
+}

@@ -1,6 +1,7 @@
 #![cfg(feature = "cli")]
 
 use crate::support::project_cli::assert_cells_replay;
+use marklab::spatial::InhomogeneousCategoricalCrossPairCorrelationResult;
 
 #[test]
 fn inhomogeneous_categorical_cross_g_replays_without_backend_execution() {
@@ -26,4 +27,8 @@ slide-1:000000003,15,10,0,case-1,baseline,cellvit,true,true,slide-1,Inflammatory
         result["inference"]["null_model"],
         "independent_fixed_gridded_type_specific_inhomogeneous_binomial"
     );
+    let result: InhomogeneousCategoricalCrossPairCorrelationResult =
+        marklab::exact_float_json::decode(&bytes).expect("typed exact-float result");
+    assert_eq!(result.intensity_bandwidth_um, 2.0);
+    assert_eq!(result.pair_bandwidth_um, 1.0);
 }

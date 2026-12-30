@@ -211,6 +211,58 @@ class ClusterUncertaintyTest(unittest.TestCase):
             places=13,
         )
 
+    def test_active_design_refuses_nonpositive_cost_and_information(self):
+        worker = load_worker(WORKER)
+        candidate = {
+            "cost": 1.0,
+            "information": 1.0,
+            "quality": 1.0,
+            "redundancy": 0.0,
+            "robustness": 1.0,
+            "coverage": 0.5,
+            "observation": 0.5,
+        }
+        spec = {
+            "posterior": {"mean": 0.0, "variance": 1.0, "observation_variance": 1.0},
+            "candidates": [
+                {**candidate, "id": kind, "kind": kind}
+                for kind in ("roi", "stain", "landmark")
+            ],
+            "budgets": {"sequential": 1.5, "roi": 1.0, "stain": 1.0, "landmark": 1.0},
+            "allocation_options": [
+                {
+                    "id": "patients",
+                    "biological_replicates": 8,
+                    "technical_replicates": 1,
+                    "effect_standard_error": 0.25,
+                }
+            ],
+            "power_designs": [
+                {
+                    "id": "ten",
+                    "clusters": 10,
+                    "effect": 1.0,
+                    "standard_deviation": 1.0,
+                }
+            ],
+            "power_replicates": 100,
+            "alpha": 0.05,
+            "seed": 1,
+        }
+        accepted = worker.active_design(spec)
+        self.assertEqual(accepted["sequential"]["acquisition_sequence"], ["landmark"])
+        for name in ("cost", "information"):
+            for value in (0, -5.0):
+                rows = [dict(row) for row in spec["candidates"]]
+                rows[1][name] = value
+                with (
+                    self.subTest(field=name, value=value),
+                    self.assertRaisesRegex(
+                        worker.ContractError, "positive cost and information"
+                    ),
+                ):
+                    worker.active_design({**spec, "candidates": rows})
+
 
 if __name__ == "__main__":
     unittest.main()

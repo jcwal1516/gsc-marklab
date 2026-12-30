@@ -1,3 +1,4 @@
+use crate::cross_check::UNIT;
 use crate::sbc::{
     scalar_sbc_diagnostics, scalar_sbc_replicate, source_sbc_request, source_sbc_result, NumpyroSbc,
 };
@@ -32,7 +33,7 @@ scalar_sbc_replicate! {
         true_patient_probability_0, patient_probability_0_rank, patient_probability_0_covered;
         true_patient_random_effect_0, patient_random_effect_0_rank, patient_random_effect_0_covered;
     }
-    valid: |row| row.true_patient_log_odds_sd > 0.0 && row.true_slide_concentration > 0.0 && (-1.0..1.0).contains(&row.true_marginal_probability_difference) && (0.0..1.0).contains(&row.true_patient_probability_0)
+    valid: |row| row.true_patient_log_odds_sd > 0.0 && row.true_slide_concentration > 0.0 && (-1.0..1.0).contains(&row.true_marginal_probability_difference) && UNIT.contains(&row.true_patient_probability_0)
 }
 
 scalar_sbc_diagnostics! {

@@ -9,9 +9,7 @@ pub(super) use super::super::driver::{
 use super::super::{
     driver::cell_table_metadata, ArrowIpcFailure, CellEmbeddingTablePhysicalBindings, ColumnarError,
 };
-pub(super) use super::super::{
-    enforce_decoded_budget, enforce_retained_budget, enforce_row_group_budget,
-};
+pub(super) use super::super::{enforce_decoded_budget, enforce_retained_budget};
 pub(super) use super::physical::validity_bytes;
 use super::{
     columns::{
@@ -34,16 +32,6 @@ pub(super) const MAXIMUM_DIMENSION: u32 = 65_536;
 pub(super) const RECORD_BATCH_ROWS: usize = 8_192;
 
 pub(super) const ENCODING_VERSION: &str = "marklab.arrow-ipc.embedding-table.v1";
-
-pub(super) fn validate_all_valid_bitmap(
-    bytes: &[u8],
-    _bit_count: usize,
-) -> Result<(), ColumnarError> {
-    if bytes.iter().any(|byte| *byte != 0xff) {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
-    }
-    Ok(())
-}
 
 pub(super) fn validate_flatbuffer_schema(
     schema: arrow_ipc::Schema<'_>,
@@ -101,23 +89,6 @@ pub(super) fn component_bytes(row_count: usize, dimension: u32) -> Result<u64, C
     let rows = u64::try_from(row_count).map_err(|_| ColumnarError::SizeOverflow)?;
     rows.checked_mul(u64::from(dimension))
         .and_then(|value| value.checked_mul(size_of::<f32>() as u64))
-        .ok_or(ColumnarError::SizeOverflow)
-}
-
-pub(super) fn nonnegative_usize(
-    value: i64,
-    failure: ArrowIpcFailure,
-) -> Result<usize, ColumnarError> {
-    if value < 0 {
-        return Err(arrow_failure(failure));
-    }
-    usize::try_from(value).map_err(|_| arrow_failure(failure))
-}
-
-pub(super) fn align(value: usize) -> Result<usize, ColumnarError> {
-    value
-        .checked_add(ALIGNMENT - 1)
-        .map(|value| value & !(ALIGNMENT - 1))
         .ok_or(ColumnarError::SizeOverflow)
 }
 

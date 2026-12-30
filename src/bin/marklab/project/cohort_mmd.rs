@@ -10,7 +10,7 @@ use super::{
         Analysis, Method, PreparedInput, Requirements, MAXIMUM_ELEMENTS, MAXIMUM_EVALUATIONS,
     },
     durable::{Codec, NodeContract},
-    result_check::invalid,
+    result_check::{invalid, is_permutation_p_value},
     CliError,
 };
 use crate::cli_error::memory_budget;
@@ -170,9 +170,6 @@ fn validate(analysis: &Analysis<MmdPermutationSpec>, output: &MmdOutput) -> io::
         )
         || output.estimator != mmd_estimator_name(analysis.spec.estimator)
         || !output.mmd_squared.is_finite()
-        || !output.p_value.is_finite()
-        || output.p_value <= 0.0
-        || output.p_value > 1.0
         || output.permutations != analysis.spec.permutations
         || output.seed != analysis.spec.seed
         || analysis.requirements.elements > MAXIMUM_ELEMENTS
@@ -180,8 +177,7 @@ fn validate(analysis: &Analysis<MmdPermutationSpec>, output: &MmdOutput) -> io::
     {
         return Err(invalid("decoded cohort MMD result differs"));
     }
-    let lattice = output.p_value * (analysis.spec.permutations + 1) as f64;
-    if !lattice.is_finite() || lattice < 1.0 - 1e-9 || (lattice - lattice.round()).abs() > 1e-9 {
+    if !is_permutation_p_value(output.p_value, analysis.spec.permutations) {
         return Err(invalid("decoded cohort MMD p-value differs"));
     }
     Ok(())

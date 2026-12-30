@@ -2,9 +2,7 @@ use std::{fs, path::PathBuf};
 
 use super::project_output::write_new_file;
 use crate::{
-    synthetic_smoke::{
-        run_multimodal_synthetic_smoke, run_synthetic_smoke, MultimodalSyntheticSmokeSummary,
-    },
+    synthetic_smoke::{run_multimodal_synthetic_smoke, run_synthetic_smoke},
     MarklabError, Result,
 };
 
@@ -35,7 +33,11 @@ pub(super) fn run(suite: &str, replicates: usize, out: PathBuf) -> Result<()> {
                 &out.join("smoke.json"),
                 serde_json::to_string_pretty(&summary)?.as_bytes(),
             )?;
-            let failed = failed_multimodal_generators(&summary);
+            let failed = summary
+                .results
+                .iter()
+                .filter_map(|(name, result)| (!result.passed).then_some(name.as_str()))
+                .collect::<Vec<_>>();
             if !failed.is_empty() {
                 bail!(
                     "multimodal synthetic generator smoke check failed for: {}",
@@ -46,13 +48,4 @@ pub(super) fn run(suite: &str, replicates: usize, out: PathBuf) -> Result<()> {
         _ => bail!("--suite must be synthetic or multimodal"),
     }
     Ok(())
-}
-
-fn failed_multimodal_generators(summary: &MultimodalSyntheticSmokeSummary) -> Vec<String> {
-    summary
-        .results
-        .iter()
-        .filter(|(_name, result)| !result.passed)
-        .map(|(name, _result)| name.clone())
-        .collect()
 }

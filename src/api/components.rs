@@ -1,13 +1,11 @@
 use crate::{
-    api::finite_option,
-    api::qc_pipeline::strata_are_mark_homogeneous,
+    api::{finite_option, max_scale_um, qc_pipeline::strata_are_mark_homogeneous},
     common::seeds::{derive_seed, SeedEndpoint},
     config::{AnalysisConfig, ComponentMode},
     data::{validate::validation_flags, Pattern},
     errors::Result,
     geom::{
-        components::ComponentSummary,
-        length_scales::{bounding_box_diagonal_um, maximum_interpretable_scale_for_points_um},
+        components::ComponentSummary, length_scales::bounding_box_diagonal_um,
         spatial_index::mean_nearest_neighbor_distance,
     },
     output::{
@@ -137,10 +135,7 @@ pub(super) fn component_results_for(
         component_ids
             .into_iter()
             .map(|id| component_summary_for(config, pattern, component_id, id, configured_strata))
-            .collect::<Result<Vec<_>>>()?
-            .into_iter()
-            .flatten()
-            .collect(),
+            .collect::<Result<Vec<_>>>()?,
     ))
 }
 
@@ -150,17 +145,13 @@ pub(super) fn component_summary_for(
     component_ids: &[u32],
     target_component_id: u32,
     configured_strata: Option<&[u32]>,
-) -> Result<Option<ComponentAnalysisSummary>> {
+) -> Result<ComponentAnalysisSummary> {
     let indices = component_ids
         .iter()
         .copied()
         .enumerate()
         .filter_map(|(index, id)| (id == target_component_id).then_some(index))
         .collect::<Vec<_>>();
-    if indices.is_empty() {
-        return Ok(None);
-    }
-
     let x = indices
         .iter()
         .map(|index| pattern.x_um[*index])
@@ -209,13 +200,7 @@ pub(super) fn component_summary_for(
             target_component_id as usize,
         ),
         family_wise_alpha: config.inference.family_wise_alpha,
-        max_scale_um: maximum_interpretable_scale_for_points_um(
-            component.window.analysis_effective_length_um,
-            &component.x_um,
-            &component.y_um,
-            config.validation.largest_interpretable_scale_fraction,
-        )
-        .unwrap_or(0.0),
+        max_scale_um: max_scale_um(config, &component),
         k_shell_min: config.validation.k_shell_min,
         k_chunk_modes: config.performance.k_chunk_modes,
     };
@@ -238,7 +223,7 @@ pub(super) fn component_summary_for(
         permutation_whitened_spectrum(&component, options)?
     };
 
-    Ok(Some(ComponentAnalysisSummary {
+    Ok(ComponentAnalysisSummary {
         component_id: target_component_id,
         n_cells: component.len(),
         n_marked: component.n_marked(),
@@ -282,7 +267,7 @@ pub(super) fn component_summary_for(
         } else {
             None
         },
-    }))
+    })
 }
 
 pub(super) fn component_window(
@@ -297,7 +282,8 @@ pub(super) fn component_window(
     let area_um2 = parent.window.area_um2 * area_fraction;
     // Single-cell or coincident components have no extent; their spectrum then reports
     // insufficient data. Without a neighbor they keep the parent's sampling resolution.
-    let analysis_effective_length_um = component_bounding_box_diagonal_um(component).unwrap_or(0.0);
+    let analysis_effective_length_um =
+        bounding_box_diagonal_um(&component.x_um, &component.y_um).unwrap_or(0.0);
     let d_nn_mean_um = mean_nearest_neighbor_distance(&component.x_um, &component.y_um)?
         .unwrap_or(parent.window.d_nn_mean_um);
     Ok(crate::data::TumorWindow {
@@ -306,8 +292,4 @@ pub(super) fn component_window(
         d_nn_mean_um,
         valid_mask_fraction: parent.window.valid_mask_fraction,
     })
-}
-
-pub(super) fn component_bounding_box_diagonal_um(pattern: &Pattern) -> Option<f64> {
-    bounding_box_diagonal_um(&pattern.x_um, &pattern.y_um)
 }

@@ -11,9 +11,10 @@ use marklab_data::{
     CellId, CohortHierarchy, HierarchyId, HierarchyNode, PatientId, ReplicationRole, SlideId,
 };
 use marklab_embeddings::{
-    preflight_cell_embedding_row_link_arrow_bytes, write_cell_embedding_row_link_arrow,
-    ArrowIpcFailure, CellEmbeddingRowLink, CellEmbeddingRowLinkEntry, ColumnarError,
-    EmbeddingColumnarBudgets, ExpectedCellSet,
+    preflight_cell_embedding_row_link_arrow_bytes, preflight_slide_embedding_table_arrow_bytes,
+    write_cell_embedding_row_link_arrow, write_slide_embedding_table_arrow, ArrowIpcFailure,
+    CellEmbeddingRowLink, CellEmbeddingRowLinkEntry, ColumnarError, EmbeddingColumnarBudgets,
+    ExpectedCellSet, ExpectedSlideSet, SlideEmbeddingRow, SlideEmbeddingTable,
 };
 use marklab_project::{ArtifactId, ContentDigest};
 
@@ -25,13 +26,7 @@ fn cell(value: &str) -> CellId {
     CellId::new(value).expect("cell")
 }
 
-fn fixture() -> (
-    ExpectedCellSet,
-    CellEmbeddingRowLink,
-    EmbeddingColumnarBudgets,
-) {
-    let cells = vec![cell("cell-a"), cell("cell-b"), cell("cell-c")];
-    let expected = ExpectedCellSet::new("hostile-message.v1", cells.clone()).expect("expected");
+fn hierarchy(cells: &[CellId]) -> CohortHierarchy {
     let patient = HierarchyId::from(PatientId::new("patient").expect("patient"));
     let slide = HierarchyId::from(SlideId::new("slide").expect("slide"));
     let mut nodes = vec![
@@ -51,7 +46,17 @@ fn fixture() -> (
             ReplicationRole::Structural,
         )
     }));
-    let hierarchy = CohortHierarchy::new(nodes, Vec::new()).expect("hierarchy");
+    CohortHierarchy::new(nodes, Vec::new()).expect("hierarchy")
+}
+
+fn fixture() -> (
+    ExpectedCellSet,
+    CellEmbeddingRowLink,
+    EmbeddingColumnarBudgets,
+) {
+    let cells = vec![cell("cell-a"), cell("cell-b"), cell("cell-c")];
+    let expected = ExpectedCellSet::new("hostile-message.v1", cells.clone()).expect("expected");
+    let hierarchy = hierarchy(&cells);
     let row_link = CellEmbeddingRowLink::new(
         artifact_id(b"source-cells"),
         artifact_id(b"source-vectors"),
@@ -230,6 +235,47 @@ fn public_row_link_preflight_rejects_compression_variadic_and_table_heavy_messag
                 reason: ArrowIpcFailure::InvalidMessage,
             })
         ));
+    }
+}
+
+#[test]
+fn public_matrix_preflight_rejects_compression_and_variadic_messages() {
+    let slide = SlideId::new("slide").expect("slide");
+    let budget = 1024 * 1024;
+    let expected = ExpectedSlideSet::new(
+        &hierarchy(&[]),
+        slide.clone(),
+        "hostile-message.v1",
+        vec![slide.clone()],
+        budget,
+    )
+    .expect("expected slide");
+    let table = SlideEmbeddingTable::from_rows(
+        2,
+        &expected,
+        artifact_id(b"expected-slides"),
+        artifact_id(b"support"),
+        ContentDigest::from_bytes(b"support-logical"),
+        artifact_id(b"provenance"),
+        ContentDigest::from_bytes(b"provenance-logical"),
+        vec![SlideEmbeddingRow::present(slide, vec![1.0, 2.0])],
+        budget,
+    )
+    .expect("slide table");
+    let budgets = EmbeddingColumnarBudgets::new(budget as u64, budget, budget, budget as u64);
+    let mut canonical = Vec::new();
+    write_slide_embedding_table_arrow(&mut canonical, &table, budgets).expect("canonical matrix");
+    preflight_slide_embedding_table_arrow_bytes(&canonical, &table, budgets)
+        .expect("canonical preflight");
+
+    for (compression, variadic) in [(true, false), (false, true)] {
+        let hostile = rewrite_first_message(&canonical, compression, variadic, 0);
+        assert_eq!(
+            preflight_slide_embedding_table_arrow_bytes(&hostile, &table, budgets),
+            Err(ColumnarError::Arrow {
+                reason: ArrowIpcFailure::ForbiddenFeature,
+            })
+        );
     }
 }
 

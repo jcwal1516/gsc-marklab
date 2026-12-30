@@ -18,9 +18,9 @@ pub(crate) use cell_patch::{
     CELL_PATCH_METADATA_KEYS,
 };
 pub(crate) use matrix::{
-    matrix_decoded_bytes, matrix_dependencies, matrix_metadata, matrix_schema_fields,
-    matrix_table_decoded_bytes, validate_matrix_domain, validate_matrix_record,
-    MatrixPhysicalAccumulator, MultiscaleMatrixTable, MATRIX_METADATA_KEYS,
+    build_matrix_batch, matrix_decoded_bytes, matrix_dependencies, matrix_metadata,
+    matrix_schema_fields, matrix_table_decoded_bytes, validate_matrix_domain,
+    validate_matrix_record, MatrixPhysicalAccumulator, MultiscaleMatrixTable, MATRIX_METADATA_KEYS,
 };
 pub(crate) use patch_region::{
     patch_region_dependencies, patch_region_metadata, validate_patch_region_domain,
@@ -103,7 +103,7 @@ impl SpatialColumnarWriteSummary {
 pub(crate) use super::error::{
     enforce_decoded_budget, enforce_file_budget, enforce_retained_budget, enforce_row_group_budget,
 };
-pub(crate) use super::{ArrowIpcFailure, ColumnarError};
+pub(crate) use super::ColumnarError;
 
 pub(crate) fn validate_footprint_domain(
     expected: &crate::ExpectedPatchSet,

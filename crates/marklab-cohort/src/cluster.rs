@@ -5,7 +5,7 @@ use super::{
         design_error, is_group_a, validate_label_pair, validate_permutation_count,
         validate_permutation_work,
     },
-    numeric::{stable_mean, welch_contrast},
+    numeric::{largest_magnitude, stable_mean, welch_contrast},
     CohortInferenceError, InferenceDesign, PermutationAlternative, MAXIMUM_PATIENTS,
 };
 
@@ -109,8 +109,12 @@ pub fn cluster_level_permutation_test(
         spec.alternative,
     )
     .map_err(design_error)?;
-    let p_value = design.label_p_value(&labels, observed.studentized, |labels| {
-        Ok(welch_contrast(&values, labels)?.studentized)
+    let magnitude = largest_magnitude(records.iter().map(|record| record.endpoint));
+    let studentized = observed.studentized(magnitude);
+    let p_value = design.label_p_value(&labels, studentized.bounds, |labels| {
+        Ok(welch_contrast(&values, labels)?
+            .studentized(magnitude)
+            .bounds)
     })?;
     Ok(ClusterPermutationResult {
         inference_design: design,
@@ -121,7 +125,7 @@ pub fn cluster_level_permutation_test(
         group_a_mean: observed.group_a_mean,
         group_b_mean: observed.group_b_mean,
         effect_group_a_minus_group_b: observed.effect,
-        studentized_statistic: observed.studentized,
+        studentized_statistic: studentized.value,
         p_value,
         permutations_requested: spec.permutations,
         seed: spec.seed,

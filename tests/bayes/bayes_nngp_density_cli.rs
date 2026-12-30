@@ -56,6 +56,12 @@ c-3,3,0.0\n",
         .unwrap()
         .iter()
         .all(|value| value.as_f64().unwrap() > 0.0));
+    // Matérn 3/2 at one unit with length scale 1.5: k = (1 + sqrt(3) / 1.5) exp(-sqrt(3) / 1.5).
+    let scaled = 3.0_f64.sqrt() / 1.5;
+    let covariance = (1.0 + scaled) * (-scaled).exp();
+    let variance = 1.0 + 1e-12;
+    let conditional = result["conditional_variances"][1].as_f64().unwrap();
+    assert!((conditional - (variance - covariance * covariance / variance)).abs() <= 1e-12);
     assert!(
         result["full_reference"]["absolute_log_density_difference"]
             .as_f64()

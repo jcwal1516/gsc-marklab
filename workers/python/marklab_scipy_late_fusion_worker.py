@@ -21,11 +21,11 @@ from marklab_worker_support.logistic_calibration import (
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
+    envelope,
     exact,
     obj,
     require_versions,
     run_worker,
-    validate_backend,
 )
 
 # Rust re-serializes one CSV file of at most 16 MiB with at most 100,000 patient rows. Each CSV
@@ -35,7 +35,7 @@ MAXIMUM_REQUEST_BYTES = 122 * MIB
 
 
 def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -47,22 +47,14 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
             "l2_penalty",
             "resources",
         },
-        "request",
+        "marklab.scipy_late_fusion_request",
+        ("scipy", versions.SCIPY, lock_digest, worker_digest),
+        backend_path="request.backend",
     )
-    exact(request["format"], "marklab.scipy_late_fusion_request", "request.format")
-    exact(request["version"], 1, "request.version")
     exact(
         request["base_prediction_source"],
         "patient_level_out_of_fold",
         "request.base_prediction_source",
-    )
-    validate_backend(
-        request["backend"],
-        "request.backend",
-        name="scipy",
-        version=versions.SCIPY,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
     )
     if not isinstance(request["modalities"], list) or not 2 <= len(request["modalities"]) <= 16:
         raise ContractError("modalities differ")

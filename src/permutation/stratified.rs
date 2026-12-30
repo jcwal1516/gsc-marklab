@@ -83,17 +83,6 @@ impl StratifiedPermutationPlan {
     }
 }
 
-pub fn permute_within_strata<T>(labels: &[u8], strata: &[T], seed: u64) -> Result<Vec<u8>>
-where
-    T: Copy + Ord + Into<u64>,
-{
-    let plan = StratifiedPermutationPlan::new(labels, strata)?;
-    let mut output = Vec::with_capacity(labels.len());
-    let mut stratum_labels = Vec::with_capacity(plan.maximum_stratum_size());
-    plan.permute_into(seed, &mut output, &mut stratum_labels)?;
-    Ok(output)
-}
-
 fn validate_inputs<T>(labels: &[u8], strata: &[T]) -> Result<()> {
     if labels.len() != strata.len() {
         return Err(MarklabError::Validation(

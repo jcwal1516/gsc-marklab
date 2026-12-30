@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use marklab_core::Enclosure;
 use rand::{seq::SliceRandom, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use serde::Serialize;
@@ -239,7 +240,21 @@ pub fn cross_modal_covariance_by_distance(
             *value = permuted.frobenius[bin];
         }
     }
-    let inference = max_t(&observed.frobenius, &null)?;
+    // Reading and centering move each centered value by at most `error` in either modality, and
+    // each entry averages products of one value from both.
+    let [(a_largest, a_error), (b_largest, b_error)] =
+        [(&spec.a_rows, &a_centered), (&spec.b_rows, &b_centered)].map(|(rows, centered)| {
+            let largest = |values: &mut dyn Iterator<Item = &f64>| {
+                values.fold(0.0_f64, |largest, value| largest.max(value.abs()))
+            };
+            let raw = largest(&mut rows.iter().flat_map(|row| &row.embedding));
+            let error = 4.0 * f64::EPSILON * raw;
+            (largest(&mut centered.iter().flatten()) + error, error)
+        });
+    let entry_error =
+        a_largest * b_error + b_largest * a_error + 6.0 * f64::EPSILON * a_largest * b_largest;
+    let norm_error = ((a_dimension * b_dimension) as f64).sqrt() * entry_error;
+    let inference = max_t(&observed.frobenius, &null, norm_error)?;
 
     let mut summaries = Vec::with_capacity(spec.bins.len());
     let mut matrices = Vec::with_capacity(spec.bins.len());
@@ -513,9 +528,19 @@ fn accumulate(
 
 type MaxTCell = (Option<f64>, Option<f64>, Option<f64>);
 
+/// Bounds on `|value - mean| / sd` when each value, and so their mean, has at most `error`.
+fn distance_bounds(value: f64, mean: f64, sd: f64, error: f64) -> Enclosure {
+    let error = error + 4.0 * f64::EPSILON * (value.abs() + mean.abs());
+    // The root sum of squares over n - 1 moves by at most the root of n / (n - 1), at most the
+    // root of two, times the error of a centered value.
+    let sd_error = 3.0 * error + 4.0 * f64::EPSILON * sd;
+    Enclosure::quotient((value - mean).abs(), 2.0 * error, sd, sd_error)
+}
+
 fn max_t(
     observed: &[Option<f64>],
     null: &[Vec<Option<f64>>],
+    norm_error: f64,
 ) -> Result<Vec<MaxTCell>, CrossModalCovarianceError> {
     let mut means = vec![None; observed.len()];
     let mut standard_deviations = vec![None; observed.len()];
@@ -541,7 +566,7 @@ fn max_t(
         means[bin] = Some(mean);
         if sd > 1e-14 && sd.is_finite() {
             standard_deviations[bin] = Some(sd);
-            observed_t[bin] = Some(((observed_value - mean) / sd).abs());
+            observed_t[bin] = Some(distance_bounds(observed_value, mean, sd, norm_error));
         }
     }
     let maxima = null
@@ -550,17 +575,20 @@ fn max_t(
             row.iter()
                 .enumerate()
                 .filter_map(|(bin, value)| {
-                    standard_deviations[bin]
-                        .zip(*value)
-                        .map(|(sd, value)| ((value - means[bin].expect("mean exists")) / sd).abs())
+                    standard_deviations[bin].zip(*value).map(|(sd, value)| {
+                        distance_bounds(value, means[bin].expect("mean exists"), sd, norm_error)
+                    })
                 })
-                .fold(0.0_f64, f64::max)
+                .fold(Enclosure::around(0.0, 0.0), Enclosure::max)
         })
         .collect::<Vec<_>>();
     Ok((0..observed.len())
         .map(|bin| {
             let adjusted = observed_t[bin].map(|statistic| {
-                (1 + maxima.iter().filter(|value| **value >= statistic).count()) as f64
+                (1 + maxima
+                    .iter()
+                    .filter(|value| value.at_least(statistic))
+                    .count()) as f64
                     / (null.len() + 1) as f64
             });
             (means[bin], standard_deviations[bin], adjusted)

@@ -25,7 +25,7 @@ use super::{
     },
 };
 
-pub(super) const MAXIMUM_RECIPE_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAXIMUM_RECIPE_BYTES: usize = 16 * 1024 * 1024;
 const INLINE_SOURCE_KIND: &str = "application/vnd.marklab.multiplex-slide+json;version=1";
 const FILE_SOURCE_KIND: &str = "application/vnd.marklab.multiplex-slide+json;version=2";
 const SHARED_CELL_IDS: &str =
@@ -154,11 +154,12 @@ impl PreparedStudy {
     }
 }
 
+fn supported_format(recipe: &Recipe) -> bool {
+    recipe.format == "marklab.multiplex_study_recipe" && matches!(recipe.version, 1 | 2)
+}
+
 fn validate_recipe(recipe: &Recipe, byte_count: usize) -> Result<CellBudget> {
-    if recipe.format != "marklab.multiplex_study_recipe"
-        || !matches!(recipe.version, 1 | 2)
-        || !bounded_label(&recipe.study_id)
-    {
+    if !supported_format(recipe) || !bounded_label(&recipe.study_id) {
         return Err(invalid(
             "expected a named marklab.multiplex_study_recipe version 1 or 2",
         ));
@@ -340,6 +341,11 @@ impl CellBudget {
 
 /// Only study runs enforce design membership and study budgets.
 pub(crate) fn validate_recipe_slides(recipe: &Recipe) -> Result<()> {
+    if !supported_format(recipe) {
+        return Err(invalid(
+            "expected a marklab.multiplex_study_recipe version 1 or 2",
+        ));
+    }
     let channels = channel_panel(recipe)?;
     channel_declarations(recipe)?;
     slide_records(recipe, &channels, None, usize::MAX)?;

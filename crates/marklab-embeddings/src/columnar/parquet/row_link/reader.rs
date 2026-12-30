@@ -9,7 +9,7 @@ use crate::{
 };
 
 use super::{
-    super::columns::decode_row_groups,
+    super::{physical::parquet_failure, read::visit_groups},
     preflight::{
         prepare_cell_embedding_row_link_parquet_reader, PreparedCellEmbeddingRowLinkParquet,
     },
@@ -118,12 +118,13 @@ fn decode_row_link_parquet<R: Read + Seek + ?Sized>(
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<super::CellEmbeddingRowLinkParquetPreflight, ColumnarError> {
     let PreparedCellEmbeddingRowLinkParquet { summary, metadata } = prepared;
-    decode_row_groups(
+    visit_groups(
         source,
+        &metadata,
         row_link_schema(),
-        metadata,
-        summary.retained_preflight_bytes,
         row_link.entries().len(),
+        summary.retained_preflight_bytes,
+        0,
         budgets,
         |batch, global_row| validate_batch(batch, row_link, global_row),
     )?;
@@ -184,10 +185,6 @@ pub(in crate::columnar::parquet) fn visit_batch(
             .ok_or(ColumnarError::SizeOverflow)?;
     }
     Ok(())
-}
-
-fn parquet_failure(reason: ParquetFailure) -> ColumnarError {
-    ColumnarError::Parquet { reason }
 }
 
 pub(crate) fn verify_cell_embedding_row_link_parquet_reader<R: Read + Seek + ?Sized>(

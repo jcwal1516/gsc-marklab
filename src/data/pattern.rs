@@ -3,7 +3,10 @@ use std::collections::BTreeMap;
 use marklab_data::CellId;
 use serde::{Deserialize, Serialize};
 
-use crate::errors::{MarklabError, Result};
+use crate::{
+    errors::{MarklabError, Result},
+    geom::length_scales::analysis_effective_length_um,
+};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Pattern {
@@ -161,6 +164,15 @@ impl Pattern {
 
     pub fn n_unmarked(&self) -> usize {
         self.len().saturating_sub(self.n_marked())
+    }
+
+    /// The recorded analysis length or, without one, the diagonal of the cells' bounding box.
+    pub(crate) fn effective_length_um(&self) -> Option<f64> {
+        analysis_effective_length_um(
+            self.window.analysis_effective_length_um,
+            &self.x_um,
+            &self.y_um,
+        )
     }
 
     pub fn p_hat(&self) -> f64 {

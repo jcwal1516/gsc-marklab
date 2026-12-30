@@ -5,15 +5,12 @@ use crate::columnar::parquet::format::{PageHeader, TSerializable};
 use marklab_parquet::ParquetMetaData;
 use marklab_project::ContentDigest;
 
-use crate::columnar::parquet::format::{CompressionCodec, Encoding, FileMetaData, PageType};
-
-use crate::columnar::parquet::schema::has_writer_column_orders;
 use crate::{CellEmbeddingRowLink, CellEmbeddingRowLinkEntry, ExpectedCellSet};
 
 use super::super::super::{
     driver::{row_link_metadata, ROW_LINK_METADATA_KEYS},
-    enforce_decoded_budget, enforce_file_budget, enforce_row_group_budget, ColumnarError,
-    EmbeddingColumnarBudgets, ParquetFailure,
+    enforce_decoded_budget, enforce_file_budget, ColumnarError, EmbeddingColumnarBudgets,
+    ParquetFailure,
 };
 #[cfg(test)]
 use super::super::{compact::BoundedCompactProtocol, profile::TRAILER_BYTES};
@@ -23,18 +20,16 @@ use super::{
             column_profile, read_column_chunk, validate_application_metadata, validate_row_counts,
             validate_schema,
         },
-        physical::{decode_metadata, read_footer, RawFooter},
-        preflight::footer_compact_limits_with_metadata,
-        profile::{CREATED_BY, MAXIMUM_ROWS, PARQUET_MAGIC, ROW_GROUP_ROWS},
+        physical::{decode_metadata, parquet_failure, read_footer, RawFooter},
+        preflight::{footer_compact_limits_with_metadata, validate_cell_row_groups},
+        profile::{MAXIMUM_ROWS, ROW_GROUP_ROWS},
     },
     profile::ROOT_NAME,
     writer::estimate_decoded_bytes,
 };
 use crate::multiscale::physical::SpatialPhysicalEncoding;
 
-mod file_metadata;
 mod footer;
-mod levels;
 pub(in crate::columnar::parquet) mod pages;
 
 #[cfg(test)]
@@ -93,10 +88,6 @@ pub fn preflight_cell_embedding_row_link_parquet_bytes(
         row_link,
         budgets,
     )
-}
-
-fn parquet_failure(reason: ParquetFailure) -> ColumnarError {
-    ColumnarError::Parquet { reason }
 }
 
 #[cfg(test)]

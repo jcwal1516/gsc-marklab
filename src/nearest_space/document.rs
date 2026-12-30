@@ -15,7 +15,6 @@ impl StoredAnalysis for NearestSpaceResult {
     const TEXTS: DocumentTexts = DocumentTexts {
         decoded: "nearest-space result",
         encoded: "nearest-space result",
-        normalized: None,
         format_error: "nearest-space result format is invalid",
         workflow_error: "nearest-space workflow identity is invalid",
     };

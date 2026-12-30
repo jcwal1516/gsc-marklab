@@ -15,8 +15,6 @@ pub(super) fn write_core_multimodal_outputs(
     out: &Path,
     options: &OutputSection,
 ) -> Result<()> {
-    std::fs::create_dir_all(out).map_err(|source| MarklabError::io(out, source))?;
-
     #[cfg(not(feature = "parquet"))]
     if options.write_parquet_curves {
         return Err(MarklabError::Config(

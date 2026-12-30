@@ -3,6 +3,7 @@ pub(crate) use marklab_bayes::protocol::replicated_arbitrary_window_lgcp_fit::{
     WorkerResult,
 };
 
+use super::arbitrary_window_ipp::DrawNodeWorkArgs;
 use marklab_numerics::dense;
 use marklab_numerics::kernel::matern32;
 use std::collections::BTreeMap;
@@ -18,7 +19,7 @@ use super::call_worker;
 use super::publish_json;
 use super::worker_identity;
 use super::CliError;
-use super::PosteriorSamplingArgs;
+use super::NutsArgs;
 use marklab_bayes::backend_versions::PYMC_VERSION;
 use marklab_core::backend::is_sha256 as is_digest;
 use marklab_core::backend::ClaimStatus;
@@ -90,12 +91,11 @@ pub(crate) struct Arguments {
     #[command(flatten)]
     pub(crate) field: LgcpFieldArgs,
     #[command(flatten)]
-    pub(crate) nuts: PosteriorSamplingArgs,
+    pub(crate) nuts: NutsArgs,
     #[command(flatten)]
     pub(crate) limits: ReplicatedLgcpLimitArgs,
-    /// Upper bound on draw node work.
-    #[arg(long)]
-    pub(crate) maximum_draw_node_work: u64,
+    #[command(flatten)]
+    pub(crate) draw_work: DrawNodeWorkArgs,
     /// Maximum worker execution time in seconds.
     #[arg(long)]
     pub(crate) timeout_seconds: u64,
@@ -387,7 +387,7 @@ fn prepare_request(arguments: Arguments) -> Result<WorkerRequest, CliError> {
         .checked_mul(u64::from(arguments.nuts.draws))
         .and_then(|value| value.checked_mul(nodes.len() as u64))
         .ok_or_else(|| CliError::Input("replicated LGCP work overflows".into()))?;
-    if work > arguments.maximum_draw_node_work {
+    if work > arguments.draw_work.maximum_draw_node_work {
         return Err(CliError::Input(
             "replicated LGCP draw-node ceiling exceeded".into(),
         ));
@@ -425,7 +425,7 @@ fn prepare_request(arguments: Arguments) -> Result<WorkerRequest, CliError> {
             maximum_nodes_per_pattern: arguments.limits.maximum_nodes_per_pattern,
             maximum_total_nodes: arguments.limits.maximum_total_nodes,
             maximum_total_events: arguments.limits.maximum_total_events,
-            maximum_draw_node_work: arguments.maximum_draw_node_work,
+            maximum_draw_node_work: arguments.draw_work.maximum_draw_node_work,
             draw_node_work: work,
             timeout_seconds: arguments.timeout_seconds,
         },
@@ -454,7 +454,7 @@ fn validate_controls(arguments: &Arguments, rows: &[CsvRow]) -> Result<(), CliEr
         || !(4..=36).contains(&arguments.limits.maximum_nodes_per_pattern)
         || !(64..=512).contains(&arguments.limits.maximum_total_nodes)
         || arguments.limits.maximum_total_events == 0
-        || arguments.maximum_draw_node_work == 0
+        || arguments.draw_work.maximum_draw_node_work == 0
         || !marklab_bayes::is_worker_timeout(arguments.timeout_seconds)
     {
         return Err(CliError::Input(

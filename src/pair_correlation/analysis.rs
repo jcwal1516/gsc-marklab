@@ -6,9 +6,7 @@ use crate::common::{digest::DigestFields, finite::canonical_zero};
 use crate::{
     classical::{has_complete_rows, window_summary, ClassicalNullDesign, SpatialGeometryPlan2D},
     common::seeds::SeedEndpoint,
-    edge_corrected::inference::{
-        conditional_csr_envelope_on_plans, CsrError, CsrResult, CurveEvaluation,
-    },
+    edge_corrected::inference::{conditional_csr_envelope, CsrError, CsrResult, CurveEvaluation},
     mark_pair_plan::erl_workspace_bytes,
     ObservationWindow2D, Pattern,
 };
@@ -53,13 +51,15 @@ pub fn homogeneous_pair_correlation(
         curve,
         inference,
         candidate_draws: csr_candidate_draws,
-    } = conditional_csr_envelope_on_plans(
+    } = conditional_csr_envelope(
         window,
         &null,
         config.limits,
         SeedEndpoint::PairCorrelationCsr,
         observed,
-        |_, _, plan| {
+        |x, y| {
+            let plan =
+                SpatialGeometryPlan2D::new(x, y, window, config.limits).map_err(dependency)?;
             evaluate(
                 &plan,
                 pattern.len(),

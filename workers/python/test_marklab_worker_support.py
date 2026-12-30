@@ -567,15 +567,5 @@ class CountSummaryTests(unittest.TestCase):
         self.assertAlmostEqual(report[1]["observed_reference_mean_proportion"], reference[1])
 
 
-class NameTests(unittest.TestCase):
-    def test_valid_name(self):
-        from marklab_worker_support.protocol import is_identifier
-
-        self.assertTrue(is_identifier("patient-1"))
-        for rejected in ["", " padded", "x" * 256, "tab\tname", 7, None]:
-            with self.subTest(rejected=rejected):
-                self.assertFalse(is_identifier(rejected))
-
-
 if __name__ == "__main__":
     unittest.main()

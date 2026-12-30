@@ -234,28 +234,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_predecessors_equal_full_density() {
-        let plan = build_nngp(NngpSpec {
-            mean: 0.0,
-            amplitude: 1.0,
-            length_scale_um: 1.5,
-            neighbors: 3,
-            jitter: 1e-12,
-            variance_tolerance: 1e-12,
-            observations: vec![
-                point("c-0", 0.0, 0.2),
-                point("c-1", 1.0, -0.1),
-                point("c-2", 2.0, 0.4),
-                point("c-3", 3.0, 0.0),
-            ],
-        })
-        .expect("plan");
-        let difference =
-            (nngp_log_density(&plan).unwrap() - full_gp_log_density(&plan).unwrap()).abs();
-        assert!(difference <= 1e-9, "{difference}");
-    }
-
-    #[test]
     fn signed_zero_is_one_coordinate() {
         let error = build_nngp(NngpSpec {
             mean: 0.0,

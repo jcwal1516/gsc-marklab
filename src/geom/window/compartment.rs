@@ -6,12 +6,9 @@ use marklab_project::ContentDigest;
 use rstar::RTree;
 use thiserror::Error;
 
-use crate::common::finite::canonical_zero;
+use crate::common::{digest::DigestFields, finite::canonical_zero};
 
-use super::{
-    topology::{signed_area, BoundarySegment, Polygon},
-    ObservationWindow2D,
-};
+use super::{topology::BoundarySegment, ObservationWindow2D};
 
 /// Fixed work ceiling for validating one exact binary compartment partition.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -315,13 +312,6 @@ impl ObservationWindow2D {
         (self.boundary.size() + 2) as f64 * UNIT_ROUNDOFF
     }
 
-    /// The same gap for the area, where subtracting holes magnifies the rounding of every ring.
-    pub(crate) fn relative_area_rounding(&self) -> f64 {
-        let rings = self.polygons.iter().flat_map(Polygon::rings);
-        let gross = rings.map(|ring| signed_area(ring).abs()).sum::<f64>();
-        self.relative_perimeter_rounding() * gross / self.area_um2()
-    }
-
     /// Largest gap between `area_um2`, a plain shoelace sum over absolute coordinates, and the
     /// exact area: u for each product and each difference, and (n-1)*u for the sum of n terms.
     pub(crate) fn area_rounding_um2(&self) -> f64 {
@@ -420,26 +410,23 @@ fn partition_digest(
     interface: &BTreeSet<SegmentKey>,
     limits: CompartmentPartitionLimits,
 ) -> ContentDigest {
-    let mut fields = vec![
-        b"marklab-binary-compartment-partition-2d-v1".to_vec(),
-        observation.descriptor().logical_digest.as_bytes().to_vec(),
-        b"negative".to_vec(),
-        negative_id.as_bytes().to_vec(),
-        negative.descriptor().logical_digest.as_bytes().to_vec(),
-        b"positive".to_vec(),
-        positive_id.as_bytes().to_vec(),
-        positive.descriptor().logical_digest.as_bytes().to_vec(),
-        (limits.maximum_boundary_segments as u128)
-            .to_be_bytes()
-            .to_vec(),
-        (interface.len() as u128).to_be_bytes().to_vec(),
-    ];
-    for segment in interface {
-        for coordinate in segment {
-            fields.push(coordinate.to_be_bytes().to_vec());
-        }
-    }
-    ContentDigest::from_framed(fields.iter().map(Vec::as_slice))
+    let fields = DigestFields::new(b"marklab-binary-compartment-partition-2d-v1")
+        .bytes(observation.descriptor().logical_digest.as_bytes())
+        .bytes(b"negative")
+        .bytes(negative_id.as_bytes())
+        .bytes(negative.descriptor().logical_digest.as_bytes())
+        .bytes(b"positive")
+        .bytes(positive_id.as_bytes())
+        .bytes(positive.descriptor().logical_digest.as_bytes())
+        .count(limits.maximum_boundary_segments)
+        .count(interface.len());
+    interface
+        .iter()
+        .flatten()
+        .fold(fields, |fields, coordinate| {
+            fields.bytes(&coordinate.to_be_bytes())
+        })
+        .finish()
 }
 
 fn validate_compartment_id(value: &str) -> Result<(), CompartmentPartitionError> {

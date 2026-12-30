@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     inference_design::{design_error, validate_permutation_count, validate_permutation_work},
-    ols::OlsContext,
+    numeric::largest_magnitude,
+    ols::{OlsContext, OlsRounding},
     CohortInferenceError, InferenceDesign, MAXIMUM_PATIENTS,
 };
 
@@ -64,6 +65,16 @@ pub fn repeated_measures_freedman_lane(
         .zip(&reduced_fit.fitted)
         .map(|(outcome, fitted)| outcome - fitted)
         .collect::<Vec<_>>();
+    let mut column_magnitudes = vec![1.0; subject_count];
+    column_magnitudes.push(largest_magnitude(rows.iter().map(|row| row.target)));
+    let rounding = OlsRounding::new(
+        &full,
+        &column_magnitudes,
+        &outcomes,
+        largest_magnitude(outcomes.iter().copied()),
+        &residuals,
+    );
+    let observed_magnitude = rounding.bounds(&observed, &reduced_fit).abs();
     let inference_design = InferenceDesign::subject_residual_sign_symmetry(
         subject_count,
         spec.permutations,
@@ -82,12 +93,13 @@ pub fn repeated_measures_freedman_lane(
             permuted_outcomes[index] =
                 reduced_fit.fitted[index] + f64::from(signs[row.subject_index]) * residuals[index];
         }
-        let statistic = OlsContext::Repeated.sign_flip_replicate_statistic(
+        let replicate = OlsContext::Repeated.fit_sign_flip_replicate(
             &full,
             &permuted_outcomes,
             subject_count,
         )?;
-        upper_tail += usize::from(statistic.abs() >= observed.target_statistic.abs());
+        let magnitude = rounding.bounds(&replicate, &reduced_fit).abs();
+        upper_tail += usize::from(magnitude.at_least(observed_magnitude));
     }
     let p_value = (upper_tail as f64 + 1.0) / (spec.permutations + 1) as f64;
     Ok(RepeatedFreedmanLaneResult {
@@ -235,6 +247,52 @@ mod tests {
             Err(CohortInferenceError::InvalidInput(message))
                 if message == format!("input exceeds the {MAXIMUM_PATIENTS}-row repeated limit")
         ));
+    }
+
+    #[test]
+    fn sign_patterns_that_tie_the_observed_statistic_count_as_extreme() {
+        // The statistic is the studentized mean change. All changes share one sign, so only the
+        // two uniform sign patterns reach the observed magnitude.
+        let baselines = [3.2, 1.3, 1.2, 1.8];
+        let changes = [1.2, 0.9, 0.8, 1.1];
+        let records = baselines
+            .iter()
+            .zip(changes)
+            .enumerate()
+            .flat_map(|(subject, (baseline, change))| {
+                [(0.0, *baseline), (1.0, baseline + change)]
+                    .into_iter()
+                    .enumerate()
+                    .map(move |(visit, (target, outcome))| RepeatedMeasureRecord {
+                        subject_id: format!("s-{subject}"),
+                        visit_id: format!("v-{visit}"),
+                        outcome,
+                        target,
+                    })
+            })
+            .collect::<Vec<_>>();
+        for seed in 1..=4 {
+            let spec = RepeatedFreedmanLaneSpec {
+                permutations: 999,
+                seed,
+            };
+            let result = repeated_measures_freedman_lane(&records, &spec).expect("result");
+            let uniform = (0..spec.permutations)
+                .filter(|replicate| {
+                    let signs = result
+                        .inference_design
+                        .subject_residual_signs(*replicate)
+                        .expect("signs");
+                    signs.iter().all(|sign| *sign == signs[0])
+                })
+                .count();
+            assert!((80..170).contains(&uniform), "{uniform}");
+            assert_eq!(
+                result.p_value,
+                (uniform as f64 + 1.0) / 1000.0,
+                "seed {seed}"
+            );
+        }
     }
 
     #[test]

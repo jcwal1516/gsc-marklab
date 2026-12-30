@@ -7,7 +7,6 @@ use crate::columnar::parquet::format::{SchemaElement, Type};
 #[cfg(test)]
 use crate::columnar::{
     parquet::{
-        columns::validate_page_declarations,
         format::{Encoding, FieldRepetitionType, PageHeader, PageType},
         profile::MAXIMUM_PAGE_BYTES,
     },
@@ -240,16 +239,16 @@ pub(in crate::columnar::parquet) fn column_profile(
 
 #[cfg(test)]
 mod tests {
+    use thrift::protocol::TCompactOutputProtocol;
+
     use crate::columnar::parquet::format::{
-        ColumnChunk, ColumnMetaData, CompressionCodec, ConvertedType, DataPageHeaderV2,
-        LogicalType, PageEncodingStats, Statistics, StringType,
+        ConvertedType, DataPageHeaderV2, LogicalType, Statistics, StringType, TSerializable,
     };
     use crate::columnar::parquet::{
-        physical::{page_header_length_is_valid, validate_footer_length},
+        physical::{page_header_length_is_valid, read_data_page, validate_footer_length},
         profile::{MAXIMUM_FOOTER_BYTES, MAXIMUM_PAGE_HEADER_BYTES},
     };
 
-    use super::super::super::physical::validate_column_features;
     use super::*;
 
     fn footprint_schema_elements() -> Vec<SchemaElement> {
@@ -305,44 +304,6 @@ mod tests {
         ]
     }
 
-    fn canonical_column() -> (ColumnChunk, ColumnMetaData) {
-        let metadata = ColumnMetaData {
-            type_: Type::BYTE_ARRAY,
-            encodings: vec![Encoding::PLAIN, Encoding::RLE],
-            path_in_schema: vec!["patch_id".to_owned()],
-            codec: CompressionCodec::UNCOMPRESSED,
-            num_values: 1,
-            total_uncompressed_size: 8,
-            total_compressed_size: 8,
-            key_value_metadata: None,
-            data_page_offset: 4,
-            index_page_offset: None,
-            dictionary_page_offset: None,
-            statistics: None,
-            encoding_stats: Some(vec![PageEncodingStats::new(
-                PageType::DATA_PAGE_V2,
-                Encoding::PLAIN,
-                1,
-            )]),
-            bloom_filter_offset: None,
-            bloom_filter_length: None,
-            size_statistics: None,
-            geospatial_statistics: None,
-        };
-        let column = ColumnChunk {
-            file_path: None,
-            file_offset: 0,
-            meta_data: Some(metadata.clone()),
-            offset_index_offset: None,
-            offset_index_length: None,
-            column_index_offset: None,
-            column_index_length: None,
-            crypto_metadata: None,
-            encrypted_column_metadata: None,
-        };
-        (column, metadata)
-    }
-
     fn canonical_page() -> PageHeader {
         PageHeader {
             type_: PageType::DATA_PAGE_V2,
@@ -363,6 +324,14 @@ mod tests {
                 statistics: None,
             }),
         }
+    }
+
+    fn encoded(header: &PageHeader) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        header
+            .write_to_out_protocol(&mut TCompactOutputProtocol::new(&mut bytes))
+            .expect("page header");
+        bytes
     }
 
     #[test]
@@ -391,39 +360,6 @@ mod tests {
     }
 
     #[test]
-    fn multiscale_parquet_column_guards_reject_codec_dictionary_index_and_statistics() {
-        let (column, metadata) = canonical_column();
-        validate_column_features(&column, &metadata).expect("canonical column features");
-
-        let mut compressed = metadata.clone();
-        compressed.codec = CompressionCodec::SNAPPY;
-        let mut dictionary = metadata.clone();
-        dictionary.encodings.push(Encoding::RLE_DICTIONARY);
-        let mut dictionary_page = metadata.clone();
-        dictionary_page.dictionary_page_offset = Some(4);
-        let mut statistics = metadata.clone();
-        statistics.statistics = Some(Statistics::default());
-        for hostile in [compressed, dictionary, dictionary_page, statistics] {
-            assert!(matches!(
-                validate_column_features(&column, &hostile),
-                Err(ColumnarError::Parquet {
-                    reason: ParquetFailure::ForbiddenFeature,
-                })
-            ));
-        }
-
-        let mut index = column;
-        index.offset_index_offset = Some(4);
-        index.offset_index_length = Some(8);
-        assert!(matches!(
-            validate_column_features(&index, &metadata),
-            Err(ColumnarError::Parquet {
-                reason: ParquetFailure::ForbiddenFeature,
-            })
-        ));
-    }
-
-    #[test]
     fn multiscale_parquet_footer_page_header_page_and_range_bounds_are_exact() {
         assert_eq!(
             validate_footer_length(MAXIMUM_FOOTER_BYTES, MAXIMUM_FOOTER_BYTES + 4)
@@ -434,39 +370,49 @@ mod tests {
         assert!(page_header_length_is_valid(MAXIMUM_PAGE_HEADER_BYTES));
         assert!(!page_header_length_is_valid(MAXIMUM_PAGE_HEADER_BYTES + 1));
 
+        let read = |header: &PageHeader, body_bytes: usize| {
+            let mut chunk = encoded(header);
+            let header_bytes = chunk.len();
+            chunk.resize(header_bytes + body_bytes, 0);
+            read_data_page(&chunk, 0, ParquetFailure::InvalidPage)
+                .map(|page| (page.body.len(), page.end - header_bytes))
+        };
+        let invalid = Err(parquet_failure(ParquetFailure::InvalidPage));
         let canonical = canonical_page();
-        assert_eq!(
-            validate_page_declarations(&canonical, 8, 8, 24, 24, 0, 1).expect("canonical page"),
-            1
-        );
-        assert!(validate_page_declarations(
-            &canonical,
-            MAXIMUM_PAGE_BYTES + 1,
-            MAXIMUM_PAGE_BYTES + 1,
-            MAXIMUM_PAGE_BYTES + 1,
-            MAXIMUM_PAGE_BYTES + 1,
-            0,
-            1,
-        )
-        .is_err());
-        assert!(validate_page_declarations(&canonical, 8, 8, 25, 24, 0, 1).is_err());
-
-        let mut compressed = canonical.clone();
-        compressed
-            .data_page_header_v2
-            .as_mut()
-            .expect("data page")
-            .is_compressed = Some(true);
-        let mut statistics = canonical.clone();
-        statistics
-            .data_page_header_v2
-            .as_mut()
-            .expect("data page")
-            .statistics = Some(Statistics::default());
-        let mut crc = canonical;
-        crc.crc = Some(1);
-        for hostile in [compressed, statistics, crc] {
-            assert!(validate_page_declarations(&hostile, 8, 8, 24, 24, 0, 1).is_err());
+        assert_eq!(read(&canonical, 8), Ok((8, 8)));
+        assert_eq!(read(&canonical, 7), invalid, "body runs past the chunk");
+        for (bytes, expected) in [
+            (
+                MAXIMUM_PAGE_BYTES,
+                Ok((MAXIMUM_PAGE_BYTES, MAXIMUM_PAGE_BYTES)),
+            ),
+            (MAXIMUM_PAGE_BYTES + 1, invalid),
+        ] {
+            let mut page = canonical.clone();
+            page.compressed_page_size = i32::try_from(bytes).expect("page size");
+            page.uncompressed_page_size = page.compressed_page_size;
+            assert_eq!(read(&page, bytes), expected, "{bytes} body bytes");
+        }
+        type Change = fn(&mut PageHeader, &mut DataPageHeaderV2);
+        let changes: [(&str, Change); 7] = [
+            ("uncompressed size", |page, _| {
+                page.uncompressed_page_size += 1
+            }),
+            ("page type", |page, _| page.type_ = PageType::DATA_PAGE),
+            ("checksum", |page, _| page.crc = Some(1)),
+            ("compression", |_, data| data.is_compressed = Some(true)),
+            ("default compression", |_, data| data.is_compressed = None),
+            ("statistics", |_, data| {
+                data.statistics = Some(Statistics::default())
+            }),
+            ("encoding", |_, data| data.encoding = Encoding::RLE),
+        ];
+        for (name, change) in changes {
+            let mut page = canonical.clone();
+            let mut data = page.data_page_header_v2.take().expect("data page");
+            change(&mut page, &mut data);
+            page.data_page_header_v2 = Some(data);
+            assert_eq!(read(&page, 8), invalid, "{name}");
         }
     }
 }

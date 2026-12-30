@@ -277,18 +277,18 @@ fn summarize_frequency_bands(
         .collect())
 }
 
-pub(crate) fn resolved_band_eigenvalues(
-    bands: &[FrequencyBandSpec],
+/// Residual norm of each computed mode plus the rounding error of evaluating it.
+pub(crate) fn mode_error_bounds(
     laplacian: &[Vec<f64>],
     eigenvalues: &[f64],
     eigenvectors: &[Vec<f64>],
-) -> Result<Vec<f64>, GraphError> {
+) -> Vec<f64> {
     let operator_scale = laplacian
         .iter()
         .map(|row| row.iter().map(|value| value.abs()).sum::<f64>())
         .fold(0.0_f64, f64::max);
     let roundoff_floor = 16.0 * f64::EPSILON * operator_scale.max(1.0);
-    let error_bounds = eigenvalues
+    eigenvalues
         .iter()
         .zip(eigenvectors)
         .map(|(eigenvalue, mode)| {
@@ -307,8 +307,16 @@ pub(crate) fn resolved_band_eigenvalues(
                 .sqrt();
             residual + roundoff_floor
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
 
+pub(crate) fn resolved_band_eigenvalues(
+    bands: &[FrequencyBandSpec],
+    laplacian: &[Vec<f64>],
+    eigenvalues: &[f64],
+    eigenvectors: &[Vec<f64>],
+) -> Result<Vec<f64>, GraphError> {
+    let error_bounds = mode_error_bounds(laplacian, eigenvalues, eigenvectors);
     let mut resolved_eigenvalues = Vec::with_capacity(eigenvalues.len());
     let mut start = 0;
     while start < eigenvalues.len() {

@@ -2,19 +2,19 @@ use std::io::{Read, Seek};
 
 use crate::{
     table::EmbeddingQcAccumulator, CellEmbeddingRowLink, CellEmbeddingTable, EmbeddingQcSummary,
-    EmbeddingStatus, ExpectedCellSet, VerifiedCellEmbeddingArtifactGraph,
+    ExpectedCellSet, VerifiedCellEmbeddingArtifactGraph,
 };
 
-use super::{
-    super::{
-        memory::decode_peak, physical::visit_row_groups, preflight::PreparedCellEmbeddingParquet,
-        profile::embedding_schema,
-    },
-    record::parquet_failure,
+use super::super::{
+    memory::decode_peak, physical::visit_row_groups, preflight::PreparedCellEmbeddingParquet,
+    profile::embedding_schema,
 };
 use crate::columnar::{
     enforce_retained_budget, estimate_materialized_table_bytes,
-    stock::{visit_cell_embedding_batch, CellBatchFailures},
+    stock::{
+        materialize_cell_table, scan_cell_table, visit_cell_embedding_batch, CellBatchFailures,
+        CellRowVisitor,
+    },
     ColumnarError, EmbeddingColumnarBudgets, ParquetFailure,
 };
 
@@ -31,6 +31,12 @@ const FAILURES: CellBatchFailures = CellBatchFailures {
     component: ColumnarError::Parquet {
         reason: ParquetFailure::InvalidComponent,
     },
+    row_count: ColumnarError::Parquet {
+        reason: ParquetFailure::InvalidRowCount,
+    },
+    logical_digest: ColumnarError::Parquet {
+        reason: ParquetFailure::LogicalDigestMismatch,
+    },
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -44,67 +50,21 @@ pub(super) fn materialize_cell_embedding_table_parquet<R: Read + Seek + ?Sized>(
     prepared: PreparedCellEmbeddingParquet,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<CellEmbeddingTable, ColumnarError> {
-    let final_table_bytes = estimate_materialized_table_bytes(expected, dimension)?;
-    let materialization_peak = decode_peak(
-        &prepared.metadata,
-        &embedding_schema(dimension)?,
-        final_table_bytes,
-    )?;
-    let required_retained = materialization_peak.max(prepared.summary.retained_preflight_bytes);
-    enforce_retained_budget(required_retained, budgets)?;
-
-    let component_count = expected
-        .cells()
-        .len()
-        .checked_mul(usize::try_from(dimension).map_err(|_| ColumnarError::SizeOverflow)?)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let mut values = Vec::new();
-    values
-        .try_reserve_exact(component_count)
-        .map_err(|_| ColumnarError::AllocationFailed {
-            requested: component_count.saturating_mul(size_of::<f32>()),
-        })?;
-    let mut statuses = Vec::new();
-    statuses
-        .try_reserve_exact(expected.cells().len())
-        .map_err(|_| ColumnarError::AllocationFailed {
-            requested: expected
-                .cells()
-                .len()
-                .saturating_mul(size_of::<EmbeddingStatus>()),
-        })?;
-
-    visit_cell_embedding_table_parquet(
-        source,
+    let table_bytes = estimate_materialized_table_bytes(expected, dimension)?;
+    enforce_decode_peak(&prepared, dimension, table_bytes, budgets)?;
+    materialize_cell_table(
         expected,
-        row_link,
+        graph,
         dimension,
-        prepared,
+        declared_logical_digest,
         budgets,
-        |_, status, vector| {
-            statuses.push(status);
-            values.extend_from_slice(vector);
-            Ok(())
+        FAILURES,
+        |visit| {
+            visit_rows(
+                source, expected, row_link, dimension, &prepared, budgets, visit,
+            )
         },
-    )?;
-    if values.len() != component_count || statuses.len() != expected.cells().len() {
-        return Err(parquet_failure(ParquetFailure::InvalidRowCount));
-    }
-    let table = CellEmbeddingTable::from_physical_values(
-        dimension,
-        expected,
-        graph.expected_cells_artifact_id,
-        graph.provenance_artifact_id,
-        graph.row_link_logical_digest,
-        Some(statuses),
-        values,
-        budgets.maximum_retained_bytes(),
     )
-    .map_err(|error| FAILURES.table_construction(error))?;
-    if table.qc_summary().logical_digest() != declared_logical_digest {
-        return Err(parquet_failure(ParquetFailure::LogicalDigestMismatch));
-    }
-    Ok(table)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -118,62 +78,46 @@ pub(super) fn scan_cell_embedding_table_parquet<R: Read + Seek + ?Sized>(
     prepared: PreparedCellEmbeddingParquet,
     budgets: EmbeddingColumnarBudgets,
 ) -> Result<EmbeddingQcSummary, ColumnarError> {
-    let scan_peak = decode_peak(
-        &prepared.metadata,
-        &embedding_schema(dimension)?,
+    enforce_decode_peak(
+        &prepared,
+        dimension,
         size_of::<EmbeddingQcAccumulator>(),
-    )?;
-    enforce_retained_budget(
-        scan_peak.max(prepared.summary.retained_preflight_bytes),
         budgets,
     )?;
-    let mut accumulator = EmbeddingQcAccumulator::new(
-        graph.expected_cells_artifact_id,
-        graph.provenance_artifact_id,
-        graph.row_link_logical_digest,
-        dimension,
-        expected.cells().len(),
-    )
-    .map_err(|error| FAILURES.table_construction(error))?;
-    visit_cell_embedding_table_parquet(
-        source,
+    scan_cell_table(
         expected,
-        row_link,
+        graph,
         dimension,
-        prepared,
-        budgets,
-        |cell_id, status, vector| {
-            accumulator
-                .push(
-                    cell_id,
-                    status,
-                    (status == EmbeddingStatus::Present).then_some(vector),
-                )
-                .map_err(|error| FAILURES.table_construction(error))
+        declared_logical_digest,
+        FAILURES,
+        |visit| {
+            visit_rows(
+                source, expected, row_link, dimension, &prepared, budgets, visit,
+            )
         },
-    )?;
-    let summary = accumulator
-        .finish()
-        .map_err(|error| FAILURES.table_construction(error))?;
-    if summary.logical_digest() != declared_logical_digest {
-        return Err(parquet_failure(ParquetFailure::LogicalDigestMismatch));
-    }
-    Ok(summary)
+    )
 }
 
-fn visit_cell_embedding_table_parquet<R, F>(
+/// Runs before the caller allocates the `held` bytes.
+fn enforce_decode_peak(
+    prepared: &PreparedCellEmbeddingParquet,
+    dimension: u32,
+    held: usize,
+    budgets: EmbeddingColumnarBudgets,
+) -> Result<(), ColumnarError> {
+    let peak = decode_peak(&prepared.metadata, &embedding_schema(dimension)?, held)?;
+    enforce_retained_budget(peak.max(prepared.summary.retained_preflight_bytes), budgets)
+}
+
+fn visit_rows<R: Read + Seek + ?Sized>(
     source: &mut R,
     expected: &ExpectedCellSet,
     row_link: &CellEmbeddingRowLink,
     dimension: u32,
-    prepared: PreparedCellEmbeddingParquet,
+    prepared: &PreparedCellEmbeddingParquet,
     budgets: EmbeddingColumnarBudgets,
-    mut visit: F,
-) -> Result<(), ColumnarError>
-where
-    R: Read + Seek + ?Sized,
-    F: FnMut(&marklab_data::CellId, EmbeddingStatus, &[f32]) -> Result<(), ColumnarError>,
-{
+    mut visit: CellRowVisitor<'_>,
+) -> Result<(), ColumnarError> {
     let global_row = visit_row_groups(
         source,
         &prepared.metadata,
@@ -186,7 +130,7 @@ where
         },
     )?;
     if global_row != expected.cells().len() {
-        return Err(parquet_failure(ParquetFailure::InvalidRowCount));
+        return Err(FAILURES.row_count);
     }
     Ok(())
 }

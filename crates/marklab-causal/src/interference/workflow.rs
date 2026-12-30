@@ -6,7 +6,7 @@ use rand_chacha::ChaCha20Rng;
 use super::{
     estimation::{
         contrasts, enumerate_assignments, estimate_exposure_mean, exposure, exposure_probabilities,
-        exposures, ht_contrast,
+        exposures, ht_contrast, ht_contrast_error,
     },
     model::COMPILED_ASSUMPTIONS,
     validation::{combination_count, compile_clusters, compile_graph, validate_units},
@@ -14,7 +14,7 @@ use super::{
     RandomizedInterferenceResult, RandomizedInterferenceSpec, UnitExposureProbabilities,
     MAXIMUM_ASSIGNMENT_STATES,
 };
-use marklab_core::backend::ClaimStatus;
+use marklab_core::{backend::ClaimStatus, Enclosure};
 
 pub fn randomized_binary_interference(
     mut spec: RandomizedInterferenceSpec,
@@ -143,9 +143,16 @@ pub fn randomized_binary_interference(
             &probabilities,
         )?);
     }
+    let error = ht_contrast_error(
+        spec.test_exposure_high,
+        spec.test_exposure_low,
+        &spec.units,
+        &probabilities,
+    );
+    let magnitude = |statistic| Enclosure::around(statistic, error).abs();
     let extreme_permutations = null_values
         .iter()
-        .filter(|value| value.abs() >= observed_test.abs())
+        .filter(|value| magnitude(**value).at_least(magnitude(observed_test)))
         .count();
     let p_value = (extreme_permutations + 1) as f64 / (spec.permutations + 1) as f64;
     Ok(RandomizedInterferenceResult {

@@ -36,3 +36,25 @@ fn annealed_smc_matches_conjugate_posterior_and_evidence() {
     }
     assert_eq!(result["claim_status"], "experimental");
 }
+
+#[test]
+fn chains_may_temper_in_different_numbers_of_stages() {
+    let inputs = InputFiles::new(&[("--input", "observation\n1\n2\n3\n4\n")]);
+    let bytes = inputs.run_bytes(
+        "bayes normal-mean-smc --prior-mean 0 --prior-sd 1 --known-sigma 1 --particles 200 \
+         --chains 3 --ess-target 0.7 --correlation-threshold 0.01 --seed 2 --timeout-seconds 180",
+    );
+    let result: serde_json::Value = serde_json::from_slice(&bytes).expect("SMC JSON");
+    let stage_counts = result["chains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|chain| chain["stages"].as_array().unwrap().len())
+        .collect::<Vec<_>>();
+    assert!(
+        stage_counts.iter().any(|count| *count != stage_counts[0]),
+        "{stage_counts:?}"
+    );
+    assert_eq!(result["fit_state"], "complete");
+    assert!((result["posterior"]["mean"].as_f64().unwrap() - 2.0).abs() <= 0.1);
+}

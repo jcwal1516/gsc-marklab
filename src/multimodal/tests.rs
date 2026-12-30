@@ -460,25 +460,6 @@ fn custom_validation_error_includes_row_path_and_cell_id_context() {
 }
 
 #[test]
-fn fused_cell_preserves_serial_section_identity() {
-    let fused = FusedCell {
-        source_section: CellSection::He,
-        source_cell_id: "h1".into(),
-        x_um_registered: 1.0,
-        y_um_registered: 2.0,
-        mmr_mark: None,
-        mmr_probability: None,
-        cell_type: Some("lymphocyte".into()),
-        cell_type_probability: Some(0.91),
-        same_section: false,
-        registration_error_um: Some(12.0),
-    };
-
-    assert_eq!(fused.source_section, CellSection::He);
-    assert!(!fused.same_section);
-}
-
-#[test]
 fn label_access_is_allocation_free_in_hot_path() {
     let cell = FusedCell {
         source_section: CellSection::He,

@@ -9,7 +9,7 @@ use crate::{
 };
 
 use super::{
-    categorical_mark_project::{prepare_nucleus_area, CategoricalAnalysis, PrepareRequest},
+    categorical_mark_project::{prepare, CategoricalAnalysis, PrepareRequest},
     project_runtime::native_runtime_provenance,
     spatial_args::{LabelPermutationArgs, ProjectSourceArgs},
     spatial_project::SpatialCommand,
@@ -37,7 +37,7 @@ pub struct Request {
 
 pub(super) fn run_project(request: Request) -> Result<()> {
     let bins = bins(&request.lag_edges_um)?;
-    let (mut project, marks) = prepare_nucleus_area(PrepareRequest {
+    let (mut project, marks) = prepare(PrepareRequest {
         source: &request.source,
         memory_budget_mib: request.permutation.memory_budget_mib,
         store_id: "scalar-variogram-store",

@@ -1,10 +1,15 @@
-use std::path::{Path, PathBuf};
+use std::{
+    io::{BufReader, Read},
+    path::{Path, PathBuf},
+};
+
+use serde::de::DeserializeOwned;
 
 #[cfg(feature = "parquet")]
 use super::project_output::publish_new_file;
 use super::project_output::write_new_file;
 use crate::{
-    bounded_file::{self, BoundedFileError},
+    bounded_file::{self, BoundedFileError, BoundedReader},
     permutation::labels::permute_fixed_count,
     MarklabError, Result,
 };
@@ -32,6 +37,41 @@ pub(super) fn read_input(path: &Path, label: &str) -> Result<Vec<u8>> {
         }
         BoundedFileError::Io(source) => MarklabError::io(path, source),
     })
+}
+
+/// Reads large JSON without holding its text. `subject` names it in "SUBJECT must be ...".
+pub(super) fn read_large_json<T: DeserializeOwned>(
+    path: &Path,
+    subject: &str,
+    maximum_mib: u64,
+) -> Result<T> {
+    let unusable = || {
+        MarklabError::Validation(format!(
+            "{}: {subject} must be a regular file of at most {maximum_mib} MiB",
+            path.display()
+        ))
+    };
+    let reader =
+        bounded_file::open_stream(path, maximum_mib * 1024 * 1024).map_err(
+            |error| match error {
+                BoundedFileError::NotRegular | BoundedFileError::TooLarge { .. } => unusable(),
+                BoundedFileError::Io(source) => MarklabError::io(path, source),
+            },
+        )?;
+    parse_large_json(path, reader, unusable)
+}
+
+fn parse_large_json<T: DeserializeOwned>(
+    path: &Path,
+    mut reader: BoundedReader<impl Read>,
+    too_large: impl FnOnce() -> MarklabError,
+) -> Result<T> {
+    let parsed = serde_json::from_reader(BufReader::new(&mut reader));
+    // WHY: a file that grew past the limit looks like truncated JSON.
+    if reader.exceeded() {
+        return Err(too_large());
+    }
+    parsed.map_err(|error| MarklabError::Validation(format!("{}: {error}", path.display())))
 }
 
 fn write_result<T: serde::Serialize>(
@@ -94,4 +134,25 @@ pub(super) fn run(n: usize, p: f64, seed: u64, out: PathBuf) -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{io::Cursor, path::Path};
+
+    use super::parse_large_json;
+    use crate::{bounded_file::BoundedReader, MarklabError};
+
+    #[test]
+    fn json_that_grows_past_the_limit_is_too_large_not_malformed() {
+        let source = br#"{"format":"marklab.classifier","version":1}"#.to_vec();
+        let reader = BoundedReader::new(Cursor::new(source), 12);
+
+        let error = parse_large_json::<serde_json::Value>(Path::new("model.json"), reader, || {
+            MarklabError::Validation("too large".into())
+        })
+        .expect_err("a source over the limit must be rejected");
+
+        assert_eq!(error.to_string(), "validation failed: too large");
+    }
 }

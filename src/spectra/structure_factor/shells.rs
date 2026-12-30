@@ -126,27 +126,3 @@ pub(super) fn nonempty_shells(modes: &[KMode], n_shells: usize) -> Vec<usize> {
         .filter_map(|(shell, count)| (count > 0).then_some(shell))
         .collect()
 }
-
-#[cfg(test)]
-pub(super) fn shell_mean_powers(
-    modes: &[KMode],
-    powers: &[f64],
-    shell_index: &[usize],
-) -> Option<Vec<f64>> {
-    if modes.len() != powers.len() {
-        return None;
-    }
-    let mut output = Vec::with_capacity(shell_index.len());
-    for shell in shell_index {
-        let mut sum = 0.0;
-        let mut count = 0usize;
-        for (mode, power) in modes.iter().zip(powers.iter().copied()) {
-            if mode.shell_index == *shell && power.is_finite() {
-                sum += power;
-                count += 1;
-            }
-        }
-        output.push(if count == 0 { 0.0 } else { sum / count as f64 });
-    }
-    Some(output)
-}

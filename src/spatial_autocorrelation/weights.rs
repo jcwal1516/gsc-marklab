@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use marklab_numerics::summation::{neumaier_sum, NeumaierSum};
 use marklab_project::ContentDigest;
 
-use crate::geom::spatial_index::SpatialIndex2D;
+use crate::{common::digest::DigestFields, geom::spatial_index::SpatialIndex2D};
 
 use super::{GlobalMoranError, GlobalMoranWeightPolicy};
 
@@ -48,21 +48,17 @@ impl RadiusWeights {
         if edges.is_empty() {
             return Err(GlobalMoranError::NoSpatialEdges);
         }
-        let mut digest_fields = Vec::<Vec<u8>>::with_capacity(edges.len() + 4);
-        digest_fields.push(b"marklab-global-moran-radius-weights-v1".to_vec());
-        digest_fields.push(radius_um.to_bits().to_be_bytes().to_vec());
-        digest_fields.push(policy.wire_name().as_bytes().to_vec());
+        let mut digest_fields = DigestFields::new(b"marklab-global-moran-radius-weights-v1")
+            .float(radius_um)
+            .bytes(policy.wire_name().as_bytes());
         if policy == GlobalMoranWeightPolicy::BinarySymmetricIncludingIsolates {
             // Trailing zero rows change the statistic even though they add no edges.
-            digest_fields.push(usize_to_u64(index.len())?.to_be_bytes().to_vec());
+            digest_fields = digest_fields.bytes(&usize_to_u64(index.len())?.to_be_bytes());
         }
         for (left, right) in &edges {
-            let mut edge = Vec::with_capacity(16);
-            edge.extend_from_slice(&usize_to_u64(*left)?.to_be_bytes());
-            edge.extend_from_slice(&usize_to_u64(*right)?.to_be_bytes());
-            digest_fields.push(edge);
+            digest_fields = digest_fields.edge(usize_to_u64(*left)?, usize_to_u64(*right)?);
         }
-        let digest = ContentDigest::from_framed(digest_fields.iter().map(Vec::as_slice));
+        let digest = digest_fields.finish();
         Ok(Self {
             edges,
             degrees,
@@ -173,6 +169,40 @@ impl RadiusWeights {
         }
     }
 
+    /// Bounds on the rounding errors of `evaluate` and `evaluate_geary`, shared by every
+    /// relabeling.
+    ///
+    /// Both statistics are quadratic forms in the centered values divided by their squared norm.
+    /// The largest row and column sums of the weights bound each form, so an error in the values
+    /// matters relative to their standard deviation.
+    pub(super) fn rounding_errors(&self, values: &[f64]) -> (f64, f64) {
+        let count = values.len() as f64;
+        let mean = neumaier_sum(values.iter().copied()) / count;
+        let variance = neumaier_sum(values.iter().map(|value| (value - mean).powi(2))) / count;
+        let largest = values
+            .iter()
+            .fold(0.0_f64, |largest, value| largest.max(value.abs()));
+        let value_error = 3.0 * f64::EPSILON * largest / variance.sqrt();
+        if value_error >= 0.5 {
+            return (f64::INFINITY, f64::INFINITY);
+        }
+        let mut row_sums = vec![0.0_f64; values.len()];
+        let mut column_sums = vec![0.0_f64; values.len()];
+        for &(left, right) in &self.edges {
+            row_sums[left] += self.edge_weight(left);
+            column_sums[right] += self.edge_weight(left);
+        }
+        let row = row_sums.into_iter().fold(0.0, f64::max);
+        let column = column_sums.into_iter().fold(0.0, f64::max);
+        let relative = (4.0 * value_error + 2.0 * value_error.powi(2) + 8.0 * f64::EPSILON)
+            / (1.0 - value_error).powi(2);
+        let scale = count / self.weight_sum(values.len());
+        (
+            scale * (row * column).sqrt() * relative,
+            scale * (row + column) * relative,
+        )
+    }
+
     fn edge_weight(&self, source: usize) -> f64 {
         match self.policy {
             GlobalMoranWeightPolicy::BinarySymmetric
@@ -236,6 +266,27 @@ fn usize_to_u64(value: usize) -> Result<u64, GlobalMoranError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn digest_frames_the_row_count_and_one_field_per_edge() {
+        let weights = RadiusWeights::build(
+            &[0.0, 1.0, 9.0],
+            &[0.0; 3],
+            1.5,
+            GlobalMoranWeightPolicy::BinarySymmetricIncludingIsolates,
+            2,
+        )
+        .expect("one linked pair and one isolate");
+        let expected = ContentDigest::from_framed([
+            b"marklab-global-moran-radius-weights-v1".as_slice(),
+            &1.5_f64.to_bits().to_be_bytes(),
+            b"binary_symmetric_including_isolates",
+            &3_u64.to_be_bytes(),
+            &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+            &[0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+        ]);
+        assert_eq!(weights.digest, expected);
+    }
 
     #[test]
     fn conditional_expectations_match_all_four_within_block_labelings() {

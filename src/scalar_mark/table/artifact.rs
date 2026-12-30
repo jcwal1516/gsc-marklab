@@ -77,12 +77,6 @@ impl MarkTable {
                     unreachable!()
                 };
                 if matches!(
-                    declaration.measurement_status(),
-                    MeasurementStatus::DerivedSummary
-                ) {
-                    return Err(DeclaredScalarInputError::UnsupportedPerCellMeasurementStatus);
-                }
-                if matches!(
                     binary_declaration.origin(),
                     BinaryMarkOrigin::Thresholded { .. }
                 ) && column.compatibility_semantics.map(|(modality, _)| modality)

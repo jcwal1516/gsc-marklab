@@ -1,20 +1,19 @@
 use crate::{
-    api::{finite_option, qc_pipeline::permutation_labels},
+    api::{finite_option, max_scale_um, qc_pipeline::permutation_labels},
     common::seeds::SeedEndpoint,
     config::AnalysisConfig,
     data::Pattern,
     errors::{MarklabError, Result},
-    geom::{
-        length_scales::maximum_interpretable_scale_for_points_um, spatial_index::SpatialIndex2D,
-    },
+    geom::spatial_index::SpatialIndex2D,
     output::{AnalysisSection, FunctionalSummary, MarkPairCovariancePoint},
-    permutation::envelopes::GlobalEnvelope,
+    permutation::{envelopes::GlobalEnvelope, stratified::StratifiedPermutationPlan},
     spectra::mark_pair_covariance::MarkPairCovariancePlan,
 };
 
 pub(super) fn mark_pair_covariance_with_envelope(
     config: &AnalysisConfig,
     pattern: &Pattern,
+    strata: Option<&StratifiedPermutationPlan>,
     spatial_index: &SpatialIndex2D,
     geometry_budget_bytes: usize,
 ) -> Result<(
@@ -69,15 +68,28 @@ pub(super) fn mark_pair_covariance_with_envelope(
             "observed mark-pair-covariance curve contains a non-finite value".into(),
         ));
     }
-    let permutation_curves =
-        mark_pair_covariance_permutation_curves(config, pattern, &plan, observed_values.len())?;
+    let permutation_curves = mark_pair_covariance_permutation_curves(
+        config,
+        pattern,
+        strata,
+        &plan,
+        observed_values.len(),
+    )?;
+    // Each pair adds a product of two centered marks, and each addition rounds a partial sum.
+    let prevalence = pattern.p_hat();
+    let largest_product = prevalence.max(1.0 - prevalence).powi(2);
+    let rounding = observed_bins
+        .iter()
+        .map(|bin| (bin.count as f64 + 4.0) * f64::EPSILON * largest_product)
+        .collect::<Vec<_>>();
     let envelope = match permutation_curves {
         Some(permutation_curves) if inference_eligible.iter().any(|eligible| *eligible) => {
-            Some(GlobalEnvelope::from_curves_with_eligibility(
+            Some(GlobalEnvelope::from_curves_with_rounding(
                 &observed_values,
                 &permutation_curves,
                 config.inference.family_wise_alpha,
                 &inference_eligible,
+                &rounding,
             )?)
         }
         None | Some(_) => None,
@@ -142,19 +154,14 @@ pub(super) fn admit_mark_pair_plan(
 
 fn pair_plan_distances(config: &AnalysisConfig, pattern: &Pattern) -> (f64, f64) {
     let bin_width_um = pattern.window.d_nn_mean_um.max(1.0);
-    let max_r_um = maximum_interpretable_scale_for_points_um(
-        pattern.window.analysis_effective_length_um,
-        &pattern.x_um,
-        &pattern.y_um,
-        config.validation.largest_interpretable_scale_fraction,
-    )
-    .unwrap_or(0.0);
+    let max_r_um = max_scale_um(config, pattern);
     (bin_width_um, max_r_um)
 }
 
 fn mark_pair_covariance_permutation_curves(
     config: &AnalysisConfig,
     pattern: &Pattern,
+    strata: Option<&StratifiedPermutationPlan>,
     plan: &MarkPairCovariancePlan,
     expected_len: usize,
 ) -> Result<Option<Vec<Vec<f64>>>> {
@@ -167,6 +174,7 @@ fn mark_pair_covariance_permutation_curves(
         let labels = permutation_labels(
             config,
             pattern,
+            strata,
             perm_index,
             SeedEndpoint::MarkPairCovariance,
         )?;

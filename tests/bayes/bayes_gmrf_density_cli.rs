@@ -56,7 +56,10 @@ fn constrained_gmrf_matches_projected_diagonal_oracle() {
     assert_eq!(result["constraints"], serde_json::json!(["sum_ab"]));
     assert!((result["log_determinant"].as_f64().unwrap() - 10.0_f64.ln()).abs() <= 1e-12);
     assert!((result["quadratic"].as_f64().unwrap() - 1.5).abs() <= 1e-12);
-    assert!((result["log_density"].as_f64().unwrap() + 1.4365845199123224).abs() <= 1e-12);
+    // On the subspace a + b = 0 the projected precision is diag(5/2, 4): rank 2, log
+    // determinant ln 10.
+    let oracle = 0.5 * 10.0_f64.ln() - 0.5 * 1.5 - (2.0 * std::f64::consts::PI).ln();
+    assert!((result["log_density"].as_f64().unwrap() - oracle).abs() <= 1e-12);
     assert_eq!(
         result["claim_status"],
         "experimental_field_density_diagnostic"

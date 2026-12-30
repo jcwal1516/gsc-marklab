@@ -26,40 +26,20 @@ fn joint_location_mark_fit_uses_prespecified_pattern_holdout_and_patient_ecology
             .unwrap()
             > 0.0
     );
-    for name in ["joint", "location_only", "conditional_mark_only"] {
-        assert!(
-            result["heldout_comparison"][name]["mean_log_predictive_density"]
-                .as_f64()
-                .unwrap()
-                .is_finite()
-        );
-    }
-    assert!(
-        result["heldout_comparison"]["joint_minus_separate_baselines"]["mean"]
-            .as_f64()
-            .unwrap()
-            .is_finite()
-    );
-    for name in ["total_count", "mark_proportions", "cross_type_enrichment"] {
-        assert!(
-            result["posterior_predictive"][name]["two_sided_tail_probability"]
-                .as_f64()
-                .unwrap()
-                .is_finite()
-        );
-    }
-    if result["fit_state"] == "complete" {
-        assert_eq!(
-            result["claim_status"],
-            "joint_spatial_association_not_communication_or_causality"
-        );
-    } else {
-        assert_eq!(result["fit_state"], "nonconverged");
-        assert_eq!(
-            result["claim_status"],
-            "diagnostic_only_nonconverged_joint_location_mark"
-        );
-    }
+    let number = |pointer: &str| result.pointer(pointer).unwrap().as_f64().unwrap();
+    let score = |name: &str| {
+        number(&format!(
+            "/heldout_comparison/{name}/mean_log_predictive_density"
+        ))
+    };
+    let difference = number("/heldout_comparison/joint_minus_separate_baselines/mean");
+    let separate = score("location_only") + score("conditional_mark_only");
+    assert!((difference - (score("joint") - separate)).abs() <= 1e-9);
+    // Each patient holds out one of two equal patterns: two of 4 * (2 + 3 + 4) events and two of
+    // 4 * (3 + 3 + 4). A third of the held-out marks have the reference type.
+    assert_eq!(number("/posterior_predictive/total_count/observed"), 152.0);
+    let proportion = number("/posterior_predictive/mark_proportions/observed");
+    assert!((proportion - 1.0 / 3.0).abs() <= 1e-12);
 }
 
 #[test]

@@ -74,21 +74,17 @@ cargo package --locked --workspace
 cargo +nightly fuzz check
 env MARKLAB_BENCH_PROFILE=smoke cargo +1.99.0 bench --locked --workspace --all-features -- --quick
 cargo +1.99.0 test --locked --package marklab --no-default-features --features dhat-heap --lib dhat_ -- --test-threads=1
+cargo +1.99.0 test --locked --package marklab --no-default-features --features csv,parquet,dhat-heap --test cellvit_embedding_heap --test patch_embedding_heap
 ```
 
 ## Phase or release matrix
 
-Run this full matrix only at phase or release checkpoints. Only all-features and CLI-only
-require warning-free Clippy. Serialize CLI suites sharing `target/debug/marklab`.
+CI checks every [`feature-matrix`](../.github/workflows/ci.yml) entry on each pull request.
+Locally run the full matrix only at phase or release checkpoints, substituting each entry's `args`.
+Only all-features and CLI-only require warning-free Clippy. Serialize CLI suites sharing
+`target/debug/marklab`.
 
 ```bash
-cargo +1.99.0 check --locked --workspace --all-targets
-cargo +1.99.0 check --locked --workspace --all-targets --no-default-features
-cargo +1.99.0 check --locked --workspace --all-targets --all-features
-cargo +1.99.0 check --locked --workspace --all-targets --no-default-features --features csv
-cargo +1.99.0 check --locked --workspace --all-targets --no-default-features --features parquet
-cargo +1.99.0 check --locked --workspace --all-targets --no-default-features --features cli
-cargo +1.99.0 check --locked --workspace --all-targets --no-default-features --features wsi
-cargo +1.99.0 check --locked --workspace --all-targets --no-default-features --features wsi,cli
+cargo +1.99.0 check --locked --workspace --all-targets <args>
 cargo +1.99.0 clippy --locked --workspace --all-targets --no-default-features --features cli -- -D warnings
 ```

@@ -1,13 +1,11 @@
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
-use crate::{
-    config::OutputSection,
-    errors::{MarklabError, Result},
-};
+#[cfg(feature = "cli")]
+use crate::errors::MarklabError;
+use crate::{config::OutputSection, errors::Result};
 
 use super::artifact_io::write_json;
-use super::artifact_plan::ArtifactPlan;
-use super::manifest::RunManifestContext;
+use super::manifest::{RunManifest, RunManifestContext};
 use super::marked_artifacts::write_core_marked_outputs;
 use super::multimodal_result_artifacts::write_core_multimodal_outputs;
 use super::result_types::{AnalysisResult, ArtifactStatus, OutputManifest, ResultDocument};
@@ -36,15 +34,28 @@ impl OutputWriter {
         F: FnOnce(&Path) -> Result<()>,
     {
         let out = out.as_ref();
-        let plan = ArtifactPlan::new(document, options, manifest_context)?;
+        let run_manifest = options
+            .write_run_manifest
+            .then(|| RunManifest::from_document(document, options, manifest_context));
+        let result_json = document.validated_json()?;
         let transaction = OutputTransaction::new(out)?;
-        let staging = transaction.staging_path().to_path_buf();
-        let mut manifest = Self::write_in_place(&plan, &staging, options)?;
-        additional_artifacts(&staging)?;
-        plan.validate_staging(&staging)?;
-        validate_written_manifest(&manifest)?;
+        let staging = transaction.staging_path();
+        match &document.analysis {
+            AnalysisResult::MarkedPattern(result) => {
+                write_core_marked_outputs(result, staging, options)?;
+            }
+            AnalysisResult::Multimodal(result) => {
+                write_core_multimodal_outputs(result, staging, options)?;
+            }
+            AnalysisResult::MarkedPrePost(_) | AnalysisResult::MultimodalPrePost(_) => {}
+        }
+        transaction.write("result.json", result_json)?;
+        if let Some(run_manifest) = &run_manifest {
+            write_json(staging.join("run_manifest.json"), run_manifest)?;
+        }
+        let manifest = output_manifest(document, options, staging, out);
+        additional_artifacts(staging)?;
         transaction.commit()?;
-        rebase_output_manifest(&mut manifest, &staging, out)?;
         Ok(manifest)
     }
 
@@ -68,163 +79,97 @@ impl OutputWriter {
         let out = out.as_ref();
         let transaction = OutputTransaction::new(out)?;
         let staging = transaction.staging_path();
-        let prepost_path = staging.join("prepost.json");
-        std::fs::write(&prepost_path, document.validated_json()?)
-            .map_err(|source| MarklabError::io(&prepost_path, source))?;
+        transaction.write("prepost.json", document.validated_json()?)?;
         additional_artifacts(staging)?;
-        if !prepost_path.is_file() {
-            return Err(MarklabError::Validation(
-                "comparison transaction did not write prepost.json".into(),
-            ));
-        }
         transaction.commit()
     }
-
-    fn write_in_place(
-        plan: &ArtifactPlan<'_>,
-        out: &Path,
-        options: &OutputSection,
-    ) -> Result<OutputManifest> {
-        match &plan.document.analysis {
-            AnalysisResult::MarkedPattern(result) => {
-                write_core_marked_outputs(result, out, options)?;
-            }
-            AnalysisResult::Multimodal(result) => {
-                write_core_multimodal_outputs(result, out, options)?;
-            }
-            AnalysisResult::MarkedPrePost(_) | AnalysisResult::MultimodalPrePost(_) => {
-                std::fs::create_dir_all(out).map_err(|source| MarklabError::io(out, source))?;
-            }
-        }
-
-        let result_path = out.join("result.json");
-        std::fs::write(&result_path, &plan.result_json)
-            .map_err(|source| MarklabError::io(&result_path, source))?;
-        if let Some(run_manifest) = &plan.run_manifest {
-            write_json(out.join("run_manifest.json"), run_manifest)?;
-        }
-
-        let mut artifacts = BTreeMap::new();
-        artifacts.insert(
-            "parquet_curves".into(),
-            match &plan.document.analysis {
-                AnalysisResult::MarkedPattern(_) => {
-                    artifact_group_status(out, options.write_parquet_curves, "spectra.parquet")
-                }
-                AnalysisResult::Multimodal(_) => {
-                    artifact_group_status(out, options.write_parquet_curves, "fused_cells.parquet")
-                }
-                AnalysisResult::MarkedPrePost(_) | AnalysisResult::MultimodalPrePost(_) => {
-                    ArtifactStatus::NotApplicable
-                }
-            },
-        );
-        artifacts.insert(
-            match &plan.document.analysis {
-                AnalysisResult::MarkedPattern(_) => "residual_territories".into(),
-                AnalysisResult::Multimodal(_) => "neighborhood_territories".into(),
-                AnalysisResult::MarkedPrePost(_) | AnalysisResult::MultimodalPrePost(_) => {
-                    "comparison_artifacts".into()
-                }
-            },
-            match &plan.document.analysis {
-                AnalysisResult::MarkedPattern(_) => artifact_group_status(
-                    out,
-                    options.write_geojson_territories,
-                    "residual_territories.geojson",
-                ),
-                AnalysisResult::Multimodal(_) => artifact_group_status(
-                    out,
-                    options.write_geojson_territories,
-                    "neighborhood_territories.geojson",
-                ),
-                AnalysisResult::MarkedPrePost(_) | AnalysisResult::MultimodalPrePost(_) => {
-                    ArtifactStatus::NotApplicable
-                }
-            },
-        );
-        artifacts.insert(
-            "figures".into(),
-            match &plan.document.analysis {
-                AnalysisResult::MarkedPattern(_) => {
-                    artifact_group_status(out, options.write_figures, "figures/spectrum.svg")
-                }
-                AnalysisResult::Multimodal(_) => ArtifactStatus::NotApplicable,
-                AnalysisResult::MarkedPrePost(_) | AnalysisResult::MultimodalPrePost(_) => {
-                    ArtifactStatus::NotApplicable
-                }
-            },
-        );
-
-        Ok(OutputManifest {
-            result: ArtifactStatus::Written {
-                path: out.join("result.json"),
-            },
-            artifacts,
-        })
-    }
 }
 
-fn validate_written_manifest(manifest: &OutputManifest) -> Result<()> {
-    validate_written_status(&manifest.result)?;
-    for status in manifest.artifacts.values() {
-        validate_written_status(status)?;
-    }
-    Ok(())
-}
-
-fn validate_written_status(status: &ArtifactStatus) -> Result<()> {
-    if let ArtifactStatus::Written { path } = status {
-        if !path.is_file() {
-            return Err(MarklabError::Validation(format!(
-                "planned output artifact was not written: {}",
-                path.display()
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn rebase_output_manifest(
-    manifest: &mut OutputManifest,
+fn output_manifest(
+    document: &ResultDocument,
+    options: &OutputSection,
     staging: &Path,
-    final_path: &Path,
-) -> Result<()> {
-    rebase_artifact_status(&mut manifest.result, staging, final_path)?;
-    for status in manifest.artifacts.values_mut() {
-        rebase_artifact_status(status, staging, final_path)?;
-    }
-    Ok(())
-}
-
-fn rebase_artifact_status(
-    status: &mut ArtifactStatus,
-    staging: &Path,
-    final_path: &Path,
-) -> Result<()> {
-    if let ArtifactStatus::Written { path } = status {
-        let relative = path.strip_prefix(staging).map_err(|_| {
-            MarklabError::Compute(format!(
-                "written artifact path is outside the output transaction: {}",
-                path.display()
-            ))
-        })?;
-        *path = final_path.join(relative);
-    }
-    Ok(())
-}
-
-fn artifact_group_status(out: &Path, enabled: bool, representative: &str) -> ArtifactStatus {
-    if !enabled {
-        ArtifactStatus::Disabled
-    } else {
-        let path = out.join(representative);
-        if path.exists() {
-            ArtifactStatus::Written { path }
-        } else {
-            ArtifactStatus::InsufficientData {
+    out: &Path,
+) -> OutputManifest {
+    let group = |enabled: bool, files: &[&str]| {
+        if !enabled {
+            return ArtifactStatus::Disabled;
+        }
+        match files.iter().find(|file| staging.join(file).exists()) {
+            Some(file) => ArtifactStatus::Written {
+                path: out.join(file),
+            },
+            None => ArtifactStatus::InsufficientData {
                 reason: "no available data produced this artifact".into(),
-            }
+            },
         }
+    };
+    let artifacts = match &document.analysis {
+        AnalysisResult::MarkedPattern(_) => [
+            (
+                "parquet_curves",
+                group(
+                    options.write_parquet_curves,
+                    &[
+                        "spectra.parquet",
+                        "mark_pair_covariance.parquet",
+                        "scale_energy.parquet",
+                    ],
+                ),
+            ),
+            (
+                "residual_territories",
+                group(
+                    options.write_geojson_territories,
+                    &["residual_territories.geojson"],
+                ),
+            ),
+            (
+                "figures",
+                group(
+                    options.write_figures,
+                    &[
+                        "figures/spectrum.svg",
+                        "figures/anisotropy.svg",
+                        "figures/scale_energy.svg",
+                        "figures/residual_territory_overlay.svg",
+                    ],
+                ),
+            ),
+        ],
+        AnalysisResult::Multimodal(_) => [
+            (
+                "parquet_curves",
+                group(
+                    options.write_parquet_curves,
+                    &[
+                        "fused_cells.parquet",
+                        "neighborhood_enrichment.parquet",
+                        "cross_interaction_curves.parquet",
+                    ],
+                ),
+            ),
+            (
+                "neighborhood_territories",
+                group(
+                    options.write_geojson_territories,
+                    &["neighborhood_territories.geojson"],
+                ),
+            ),
+            ("figures", ArtifactStatus::NotApplicable),
+        ],
+        AnalysisResult::MarkedPrePost(_) | AnalysisResult::MultimodalPrePost(_) => {
+            ["parquet_curves", "comparison_artifacts", "figures"]
+                .map(|name| (name, ArtifactStatus::NotApplicable))
+        }
+    };
+    OutputManifest {
+        result: ArtifactStatus::Written {
+            path: out.join("result.json"),
+        },
+        artifacts: artifacts
+            .into_iter()
+            .map(|(name, status)| (name.to_owned(), status))
+            .collect(),
     }
 }

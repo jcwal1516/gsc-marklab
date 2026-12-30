@@ -10,6 +10,7 @@ use crate::common::finite::canonical_zero;
 use crate::{
     mark_pair_plan::PairPlanLimits,
     marks::{DeclaredScalarPatternInput, ScalarMarkId},
+    spatial_config::valid_radius,
     ObservationWindow2D,
 };
 
@@ -43,7 +44,7 @@ pub struct SoftPairMixingConfig {
 
 impl SoftPairMixingConfig {
     pub fn new(radius_um: f64, limits: SoftPairMixingLimits) -> Result<Self, SoftPairMixingError> {
-        if !radius_um.is_finite() || radius_um <= 0.0 || !(radius_um * radius_um).is_finite() {
+        if !valid_radius(radius_um) {
             return Err(SoftPairMixingError::InvalidConfig);
         }
         Ok(Self { radius_um, limits })

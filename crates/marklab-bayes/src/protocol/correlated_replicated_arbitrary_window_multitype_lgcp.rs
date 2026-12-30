@@ -13,6 +13,7 @@
 
 use super::posterior_validation::{fit_state_valid, summary_valid};
 use super::replicated_arbitrary_window_multitype_lgcp::pair_differences_valid;
+use super::replicated_arbitrary_window_multitype_lgcp::type_pairs;
 use super::replicated_arbitrary_window_multitype_lgcp::type_posteriors_valid;
 use super::replicated_arbitrary_window_multitype_lgcp::PairDifference;
 use super::replicated_arbitrary_window_multitype_lgcp::PatternTypePredictive;
@@ -267,11 +268,11 @@ fn field_scales_valid(rows: &[TypeFieldScale], types: &[String]) -> bool {
 }
 
 fn correlations_valid(rows: &[CrossTypeCorrelation], types: &[String]) -> bool {
-    rows.len() == types.len() * (types.len() - 1) / 2
-        && rows.iter().all(|row| {
-            types.contains(&row.type_a)
-                && types.contains(&row.type_b)
-                && row.type_a < row.type_b
+    let expected = type_pairs(types);
+    rows.len() == expected.len()
+        && rows.iter().zip(expected).all(|(row, (left, right))| {
+            row.type_a == left
+                && row.type_b == right
                 && summary_valid(&row.correlation)
                 && (-1.0..=1.0).contains(&row.correlation.mean)
                 && (-1.0..=1.0).contains(&row.correlation.interval_lower)

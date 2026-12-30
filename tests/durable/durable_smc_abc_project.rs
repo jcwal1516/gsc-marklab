@@ -18,4 +18,7 @@ fn smc_abc_replays_across_processes_without_repeating_simulations() {
         inputs.run(&format!("bayes {smc}")),
         inputs.assert_replays(smc)
     );
+    inputs.assert_executes_again(
+        &smc.replace("--growth-rate-prior-max 1.5", "--growth-rate-prior-max 1.6"),
+    );
 }

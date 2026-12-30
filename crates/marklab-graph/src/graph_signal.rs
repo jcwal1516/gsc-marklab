@@ -8,6 +8,7 @@ use thiserror::Error;
 use crate::permute_within_strata;
 use marklab_core::backend::sha256_hex;
 use marklab_core::backend::ClaimStatus;
+use marklab_core::Enclosure;
 use marklab_numerics::summation::{FiniteNeumaierError, FiniteNeumaierSum};
 
 const MAXIMUM_COMPONENT_EDGE_VISITS: u64 = 250_000_000;
@@ -331,9 +332,11 @@ pub fn graph_smoothness_permutation_test(
     let null_sd = (squared.total()? / (null.len() - 1) as f64).sqrt();
     let null_min = null.iter().copied().fold(f64::INFINITY, f64::min);
     let null_max = null.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let norm_error = dirichlet_norm_error(&graph, spec.laplacian) / denominator.sqrt();
+    let observed_bounds = Enclosure::squared_norm(observed_energy, norm_error);
     let inclusive = null
         .iter()
-        .filter(|value| **value <= observed_energy)
+        .filter(|value| Enclosure::squared_norm(**value, norm_error).at_most(observed_bounds))
         .count() as u32;
     let p_low = f64::from(inclusive + 1) / f64::from(spec.permutations + 1);
     Ok(GraphSmoothnessPermutationResult {
@@ -624,6 +627,23 @@ fn dirichlet_numerator(
     Ok(numerator.total()?)
 }
 
+/// Bound on the rounding error of the square root of `dirichlet_numerator`, shared by every
+/// relabeling. That root is at most the root of twice the largest degree times the signal norm,
+/// and each term adds at most ten units of 2^-53.
+fn dirichlet_norm_error(graph: &ResolvedGraph, laplacian: GraphLaplacian) -> f64 {
+    let largest_degree = match laplacian {
+        GraphLaplacian::Combinatorial => graph.degrees.iter().copied().fold(0.0, f64::max),
+        GraphLaplacian::SymmetricNormalized => 1.0,
+    };
+    let squared_signal = graph
+        .nodes
+        .iter()
+        .flat_map(|node| &node.signal)
+        .map(|value| value * value)
+        .sum::<f64>();
+    8.0 * f64::EPSILON * (2.0 * largest_degree * squared_signal).sqrt()
+}
+
 fn signal_variation(nodes: &[GraphSignalNode]) -> Result<f64, GraphSignalError> {
     let dimension = nodes[0].signal.len();
     let mut means = vec![StableSum::default(); dimension];
@@ -643,4 +663,87 @@ fn signal_variation(nodes: &[GraphSignalNode]) -> Result<f64, GraphSignalError> 
         }
     }
     Ok(variation.total()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relabelings_that_tie_in_exact_arithmetic_count_as_smooth() {
+        let tenths = [8_i64, 3, 7, 5, 4, 6, 1, 2];
+        let count = tenths.len();
+        let ids = (0..count)
+            .map(|index| format!("n{index}"))
+            .collect::<Vec<_>>();
+        let (seed, permutations) = (19, 999);
+        // On a path the energies are, in hundredths, a sum of squared differences and a constant
+        // minus 2 * (inner + sqrt(2) * outer), where the end edges join degrees one and two.
+        // Because sqrt(2) is irrational, the normalized energies tie only if both sums agree.
+        let combinatorial = |donor: &[usize]| {
+            let squares = donor
+                .windows(2)
+                .map(|pair| (tenths[pair[0]] - tenths[pair[1]]).pow(2))
+                .sum::<i64>();
+            (squares, 0)
+        };
+        let normalized = |donor: &[usize]| {
+            let products = donor
+                .windows(2)
+                .map(|pair| tenths[pair[0]] * tenths[pair[1]])
+                .collect::<Vec<_>>();
+            let inner = products[1..count - 2].iter().sum::<i64>();
+            (-inner, -(products[0] + products[count - 2]))
+        };
+        type Energy<'a> = &'a dyn Fn(&[usize]) -> (i64, i64);
+        let energies: [(_, Energy); 2] = [
+            (GraphLaplacian::Combinatorial, &combinatorial),
+            (GraphLaplacian::SymmetricNormalized, &normalized),
+        ];
+        for (laplacian, energy) in energies {
+            let result = graph_smoothness_permutation_test(GraphSmoothnessPermutationSpec {
+                nodes: ids
+                    .iter()
+                    .zip(tenths)
+                    .map(|(id, value)| StratifiedGraphSignalNode {
+                        node_id: id.clone(),
+                        permutation_stratum: "all".into(),
+                        signal: vec![value as f64 / 10.0],
+                    })
+                    .collect(),
+                feature_names: vec!["signal_0".into()],
+                edges: ids
+                    .windows(2)
+                    .map(|pair| GraphSignalEdge {
+                        left_node_id: pair[0].clone(),
+                        right_node_id: pair[1].clone(),
+                        weight: 1.0,
+                    })
+                    .collect(),
+                laplacian,
+                permutations,
+                seed,
+                maximum_component_edge_visits: 7_000,
+            })
+            .expect("smoothness result");
+
+            let identity = (0..count).collect::<Vec<_>>();
+            let observed = energy(&identity);
+            let mut rng = ChaCha20Rng::seed_from_u64(seed);
+            let mut donor = identity.clone();
+            let at_or_below = (0..permutations)
+                .filter(|_| {
+                    permute_within_strata(&identity, [&identity].into_iter(), &mut donor, &mut rng);
+                    let (whole, root) = energy(&donor);
+                    let gap = (whole - observed.0) as f64
+                        + std::f64::consts::SQRT_2 * (root - observed.1) as f64;
+                    (whole, root) == observed || gap < 0.0
+                })
+                .count();
+            assert_eq!(
+                result.null_at_or_below_observed as usize, at_or_below,
+                "{laplacian:?}"
+            );
+        }
+    }
 }

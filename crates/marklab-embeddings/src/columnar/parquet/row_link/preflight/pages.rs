@@ -1,39 +1,11 @@
-use super::{levels::validate_plain_cell_ids, *};
+use super::*;
 use crate::columnar::parquet::{
     columns::{validate_page_sequence, validate_presence},
-    physical::{validate_fixed_width, validate_strings},
+    physical::{validate_fixed_width, validate_strings, visit_plain_strings},
 };
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn validate_pages(
-    bytes: &[u8],
-    base_offset: usize,
-    start: usize,
-    end: usize,
-    column_index: usize,
-    group_start_row: usize,
-    group_rows: usize,
-    row_link: &CellEmbeddingRowLink,
-) -> Result<usize, ColumnarError> {
-    validate_pages_profile(
-        bytes,
-        base_offset,
-        start,
-        end,
-        column_index,
-        group_start_row,
-        group_rows,
-        Some(row_link),
-        None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(in crate::columnar::parquet) fn validate_pages_profile(
-    bytes: &[u8],
-    base_offset: usize,
-    start: usize,
-    end: usize,
+    chunk: &[u8],
     column_index: usize,
     group_start_row: usize,
     group_rows: usize,
@@ -41,10 +13,7 @@ pub(in crate::columnar::parquet) fn validate_pages_profile(
     statuses: Option<&[crate::EmbeddingStatus]>,
 ) -> Result<usize, ColumnarError> {
     validate_page_sequence(
-        bytes,
-        base_offset,
-        start,
-        end,
+        chunk,
         group_rows,
         ParquetFailure::InvalidPageHeader,
         |physical, page_start_row| {
@@ -123,4 +92,26 @@ pub(in crate::columnar::parquet) fn validate_pages_profile(
             Ok(rows)
         },
     )
+}
+
+fn validate_plain_cell_ids(
+    bytes: &[u8],
+    row_link: &CellEmbeddingRowLink,
+    start_row: usize,
+    rows: usize,
+) -> Result<(), ColumnarError> {
+    let end_row = start_row
+        .checked_add(rows)
+        .ok_or(ColumnarError::SizeOverflow)?;
+    let entries = row_link
+        .entries()
+        .get(start_row..end_row)
+        .ok_or_else(|| parquet_failure(ParquetFailure::InvalidPage))?;
+    visit_plain_strings(bytes, rows, |row, value| {
+        let value = value.ok_or_else(|| parquet_failure(ParquetFailure::InvalidPage))?;
+        if value != entries[row].cell_id().as_str().as_bytes() {
+            return Err(parquet_failure(ParquetFailure::InvalidCellOrder));
+        }
+        Ok(())
+    })
 }

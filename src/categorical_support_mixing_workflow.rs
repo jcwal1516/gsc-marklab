@@ -78,7 +78,7 @@ impl<'a> CategoricalSupportMixingAnalysisNode<'a> {
 
 impl CategoricalSupportMixingAnalysis<'_> {
     fn input_artifacts(&self) -> Result<[ArtifactRef; 4], NodeError> {
-        declared_window_artifacts(self.input, self.window, || {
+        declared_window_artifacts(self.input, self.window, |_| {
             config_artifact(
                 self.input,
                 self.window,

@@ -1,11 +1,12 @@
 use arrow::datatypes::Schema;
 
 use super::super::super::columns::{validate_fields, validate_schema_metadata};
+pub(super) use super::super::super::profile::arrow_failure;
 use crate::{
     columnar::{
         logical::arrow_fields,
         multiscale::{cell_patch_metadata, validate_cell_patch_domain, CellPatchTable},
-        ArrowIpcFailure, ColumnarError,
+        ColumnarError,
     },
     multiscale::physical::SpatialPhysicalEncoding,
     CellPatchAssignment, CellPatchEdge, CellPatchLink,
@@ -52,8 +53,4 @@ pub(super) fn validate_flatbuffer_schema(
 
 fn metadata(profile: CellPatchTable, link: &CellPatchLink) -> [(String, String); 11] {
     cell_patch_metadata(profile.role(), SpatialPhysicalEncoding::Arrow, link)
-}
-
-pub(super) fn arrow_failure(reason: ArrowIpcFailure) -> ColumnarError {
-    ColumnarError::Arrow { reason }
 }

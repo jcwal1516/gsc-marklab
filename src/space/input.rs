@@ -22,16 +22,13 @@ use crate::multiplex_study::model::{
 };
 use crate::multiplex_study::{
     check_cell_ids_across_slides, file_slide_cells, recipe_directory, recipe_slide_cells,
-    validate_recipe_slides, CellBudget,
+    validate_recipe_slides, CellBudget, MAXIMUM_RECIPE_BYTES,
 };
 use crate::slide_cells::SlideCells;
 use crate::{common::bounded_label, MarklabError, ObservationWindow2D, ObservationWindowLimits};
 
 pub const SPACE_REQUEST_FORMAT: &str = "marklab.space_request";
 const MAXIMUM_REQUEST_BYTES: u64 = 256 * 1024 * 1024;
-const MAXIMUM_RECIPE_BYTES: u64 = 16 * 1024 * 1024;
-#[cfg(feature = "cli")]
-const MAXIMUM_CELL_TABLE_BYTES: u64 = 1024 * 1024 * 1024;
 #[cfg(feature = "cli")]
 const MAXIMUM_WINDOW_BYTES: u64 = 16 * 1024 * 1024;
 const MAXIMUM_RADII: usize = 64;
@@ -445,13 +442,7 @@ fn prepare(bytes: &[u8], base: Option<&Path>) -> Result<SpaceInput, SpaceError> 
 
     let census = request.census;
     validate_census(&census, &object_channels)?;
-    if raw.is_empty() || raw.len() > request.limits.maximum_specimens {
-        return Err(resource(format!(
-            "{} specimens; between 1 and {} are admitted",
-            raw.len(),
-            request.limits.maximum_specimens
-        )));
-    }
+    check_specimen_count(raw.len(), request.limits.maximum_specimens)?;
     let mut specimens = raw
         .into_iter()
         .map(|raw| {
@@ -480,6 +471,15 @@ fn prepare(bytes: &[u8], base: Option<&Path>) -> Result<SpaceInput, SpaceError> 
         limits: request.limits,
         specimens,
     })
+}
+
+fn check_specimen_count(specimens: usize, maximum: usize) -> Result<(), SpaceError> {
+    if (1..=maximum).contains(&specimens) {
+        return Ok(());
+    }
+    Err(resource(format!(
+        "{specimens} specimens; between 1 and {maximum} are admitted"
+    )))
 }
 
 fn load_source(
@@ -515,16 +515,11 @@ fn load_source(
         }
         Source::MultiplexStudyRecipe { path } => {
             let path = resolve(base, &path)?;
-            let bytes = read_bounded(&path, MAXIMUM_RECIPE_BYTES, "multiplex study recipe")?;
+            let bytes = read_bounded(&path, MAXIMUM_RECIPE_BYTES as u64, "multiplex study recipe")?;
             let recipe = Recipe::from_slice(&bytes)
                 .map_err(|error| invalid(format!("invalid multiplex study recipe: {error}")))?;
-            if recipe.format != "marklab.multiplex_study_recipe" || !matches!(recipe.version, 1 | 2)
-            {
-                return Err(invalid(
-                    "the recipe must be marklab.multiplex_study_recipe version 1 or 2",
-                ));
-            }
             validate_recipe_slides(&recipe).map_err(study_rejection)?;
+            check_specimen_count(recipe.slides.len(), maximum_specimens)?;
             let directory = recipe_directory(&path);
             let mut budget = CellBudget::new(
                 limits.maximum_cells_per_specimen,
@@ -841,7 +836,6 @@ fn cellvit_source(
     let mut tables = Vec::with_capacity(specimens.len());
     for specimen in specimens {
         let path = resolve(base, &specimen.path)?;
-        check_regular_file(&path, MAXIMUM_CELL_TABLE_BYTES, "CellViT cell table")?;
         let cells = load_cellvit_he_cell_table_csv(&path, minimum_class_probability)
             .map_err(|error| invalid(format!("{}: {error}", specimen.specimen_id)))?;
         let window_path = resolve(base, &specimen.window_path)?;
@@ -921,13 +915,6 @@ fn resolve(base: Option<&Path>, path: &Path) -> Result<PathBuf, SpaceError> {
             "file sources resolve relative to a request file; load the request from its path",
         )),
     }
-}
-
-#[cfg(feature = "cli")]
-fn check_regular_file(path: &Path, maximum: u64, what: &str) -> Result<(), SpaceError> {
-    bounded_file::open(path, maximum)
-        .map(drop)
-        .map_err(|error| bounded_file_error(path, maximum, what, error))
 }
 
 pub(super) fn read_bounded(path: &Path, maximum: u64, what: &str) -> Result<Vec<u8>, SpaceError> {

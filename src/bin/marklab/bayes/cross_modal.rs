@@ -7,6 +7,7 @@ use serde::Serialize;
 
 use super::cli_schema::CrossModalCovarianceArgs;
 use super::{embedding_spatial, publish_json, CliError};
+use crate::codecs::read_feature_rows;
 
 pub(super) fn run(args: CrossModalCovarianceArgs) -> Result<(), CliError> {
     let CrossModalCovarianceArgs {
@@ -56,46 +57,21 @@ pub(super) fn run(args: CrossModalCovarianceArgs) -> Result<(), CliError> {
 }
 
 fn read_modality(bytes: &[u8]) -> Result<(Vec<EmbeddingModalityRow>, Vec<String>), CliError> {
-    let mut reader = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(false)
-        .from_reader(bytes);
-    let headers = reader.headers()?.clone();
-    if headers.len() < 4
-        || headers.iter().take(3).collect::<Vec<_>>()
-            != ["object_id", "source_section", "compartment"]
-    {
-        return Err(CliError::Input(
-            "cross-modal inputs require object_id,source_section,compartment and embedding_* columns"
-                .into(),
-        ));
-    }
-    let feature_names = headers
-        .iter()
-        .skip(3)
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    let mut rows = Vec::new();
-    for record in reader.records() {
-        let record = record?;
-        let embedding = (3..record.len())
-            .map(|index| {
-                record[index].parse::<f64>().map_err(|_| {
-                    CliError::Input(format!(
-                        "cross-modal numeric value in column {} is invalid",
-                        &headers[index]
-                    ))
-                })
+    read_feature_rows(
+        bytes,
+        &["object_id", "source_section", "compartment"],
+        1,
+        "cross-modal inputs require object_id,source_section,compartment and embedding_* columns",
+        "cross-modal numeric value in column",
+        |row| {
+            Ok(EmbeddingModalityRow {
+                object_id: row.text(0),
+                source_section: row.text(1),
+                compartment: row.text(2),
+                embedding: row.features()?,
             })
-            .collect::<Result<Vec<_>, _>>()?;
-        rows.push(EmbeddingModalityRow {
-            object_id: record[0].to_owned(),
-            source_section: record[1].to_owned(),
-            compartment: record[2].to_owned(),
-            embedding,
-        });
-    }
-    Ok((rows, feature_names))
+        },
+    )
 }
 
 fn read_pairs(bytes: &[u8]) -> Result<Vec<CrossModalPair>, CliError> {

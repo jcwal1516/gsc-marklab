@@ -72,6 +72,17 @@ class ThomasLikelihoodTest(unittest.TestCase):
             )
             self.assertAlmostEqual(reported, expected, delta=1e-7)
 
+    def test_simulated_patterns_beyond_every_sampler_limit_count_as_oversized(self):
+        # NumPy refuses Poisson means above about 9.2e18, and a sum of a few counts near 5e18
+        # exceeds a 64-bit integer.
+        for kappa, mu in [(math.exp(50.0), 1.0), (20.0, math.exp(45.0)), (20.0, 5e18)]:
+            with self.subTest(kappa=kappa, mu=mu):
+                self.assertIsNone(
+                    thomas_process.simulate_pattern(
+                        np.random.default_rng(1), kappa, mu, 0.04, WINDOW, 0.2, 1_000
+                    )
+                )
+
 
 class OnePointPosteriorTest(unittest.TestCase):
     def test_parent_count_and_offspring_mean_match_quadrature(self):

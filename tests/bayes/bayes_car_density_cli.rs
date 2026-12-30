@@ -83,10 +83,16 @@ c,b,1\n",
         serde_json::from_slice(&fs::read(intrinsic).unwrap()).expect("intrinsic JSON");
     assert_eq!(proper["format"], "marklab.car_density");
     assert_eq!(proper["mode"], "proper");
-    assert!((proper["log_density"].as_f64().unwrap() + 1.8779553444319261).abs() <= 1e-12);
+    let log_two_pi = (2.0 * std::f64::consts::PI).ln();
+    // Path a-b-c: det(D - rho W) = 2(1 - rho^2) = 1.92 and x'(D - rho W)x = 0.074.
+    let proper_oracle = 0.5 * (1.5_f64.powi(3) * 1.92).ln() - 0.5 * 1.5 * 0.074 - 1.5 * log_two_pi;
+    assert!((proper["log_density"].as_f64().unwrap() - proper_oracle).abs() <= 1e-12);
     assert_eq!(proper["rank_deficiency"], 0);
     assert_eq!(intrinsic["mode"], "intrinsic");
-    assert!((intrinsic["log_density"].as_f64().unwrap() + 0.9506058139671261).abs() <= 1e-12);
+    // D - W has nonzero eigenvalues 1 and 3, and x'(D - W)x = sum over edges of
+    // (x_i - x_j)^2 = 0.09.
+    let intrinsic_oracle = 0.5 * (1.5_f64.powi(2) * 3.0).ln() - 0.5 * 1.5 * 0.09 - log_two_pi;
+    assert!((intrinsic["log_density"].as_f64().unwrap() - intrinsic_oracle).abs() <= 1e-12);
     assert_eq!(intrinsic["rank_deficiency"], 1);
     assert_eq!(
         intrinsic["constraints"],

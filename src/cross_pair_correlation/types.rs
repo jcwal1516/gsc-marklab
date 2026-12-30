@@ -36,13 +36,7 @@ impl CategoricalCrossPairCorrelationConfig {
             || radii_um.len() > limits.maximum_radii
             || !bandwidth_um.is_finite()
             || bandwidth_um <= 0.0
-            || radii_um.iter().any(|radius| {
-                !radius.is_finite()
-                    || *radius <= bandwidth_um
-                    || !(*radius + bandwidth_um).is_finite()
-                    || !(2.0 * std::f64::consts::PI * radius).is_finite()
-            })
-            || radii_um.windows(2).any(|pair| pair[0] >= pair[1])
+            || !crate::spatial_config::valid_pair_radii(&radii_um, bandwidth_um)
         {
             return Err(CategoricalCrossPairCorrelationError::InvalidConfig(
                 "radii and bandwidth do not define finite ordered compact support".into(),

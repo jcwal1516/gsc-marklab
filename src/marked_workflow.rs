@@ -415,7 +415,7 @@ mod audit_cache_tests {
     };
 
     #[test]
-    fn corrected_marked_definition_invalidates_the_historical_cache_key() {
+    fn a_changed_implementation_does_not_reuse_the_marked_cache_key() {
         let pattern = Pattern::from_arrays(
             vec![0., 1., 0., 1.],
             vec![0., 0., 1., 1.],
@@ -445,11 +445,10 @@ mod audit_cache_tests {
             max_inline_output_bytes: 1_000_000,
         })
         .unwrap();
-        let corrected = scheduler.cache_key_for(&node).unwrap();
-        node.node.implementation_identity = node
-            .node
+        let current = scheduler.cache_key_for(&node).unwrap();
+        node.node
             .implementation_identity
-            .replace("adapter=marked-analysis-v7;", "adapter=marked-analysis-v6;");
-        assert_ne!(corrected, scheduler.cache_key_for(&node).unwrap());
+            .push_str(";another-implementation");
+        assert_ne!(current, scheduler.cache_key_for(&node).unwrap());
     }
 }

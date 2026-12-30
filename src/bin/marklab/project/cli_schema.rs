@@ -5,179 +5,9 @@ use clap::Subcommand;
 use crate::cohort::{CliEnergyMetric, CliMmdEstimator, CliMmdKernel};
 
 use super::{
-    correlated_multitype_lgcp, gaussian_crossed_nested_hierarchy, joint_location_embedding,
-    joint_location_mark, multitype_lgcp_sbc,
+    correlated_multitype_lgcp, joint_location_embedding, joint_location_mark, multitype_lgcp_sbc,
 };
-use crate::{bayes::NutsArgs, spec_files::input_help};
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct ArbitraryWindowIppProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) inputs: crate::bayes::ArbitraryWindowInputArgs,
-    /// Intercept on the model's linear predictor scale.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(super) intercept: f64,
-    /// Covariate coefficient on the model's linear predictor scale.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(super) coefficient: f64,
-    #[command(flatten)]
-    pub(super) limits: crate::bayes::ArbitraryWindowLimitArgs,
-    /// Upper bound on work.
-    #[arg(long)]
-    pub(super) maximum_work: usize,
-    /// Upper bound on retained bytes.
-    #[arg(long, default_value_t = 16 * 1024 * 1024)]
-    pub(super) maximum_retained_bytes: usize,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct ArbitraryWindowIppFitProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) inputs: crate::bayes::ArbitraryWindowInputArgs,
-    #[command(flatten)]
-    pub(super) priors: crate::bayes::ArbitraryWindowPriorArgs,
-    #[command(flatten)]
-    pub(super) nuts: NutsArgs,
-    #[command(flatten)]
-    pub(super) limits: crate::bayes::ArbitraryWindowLimitArgs,
-    /// Upper bound on draw node work.
-    #[arg(long)]
-    pub(super) maximum_draw_node_work: u64,
-    /// Maximum worker execution time in seconds.
-    #[arg(long)]
-    pub(super) timeout_seconds: u64,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct ArbitraryWindowIppSpatialPpcProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) inputs: crate::bayes::ArbitraryWindowMembershipInputArgs,
-    #[command(flatten)]
-    pub(super) priors: crate::bayes::ArbitraryWindowPriorArgs,
-    #[command(flatten)]
-    pub(super) nuts: crate::bayes::PosteriorSamplingArgs,
-    /// Random seed for posterior predictive simulation.
-    #[arg(long)]
-    pub(super) prediction_seed: u64,
-    /// Neighborhood radius in micrometers.
-    #[arg(long)]
-    pub(super) neighbor_radius_um: f64,
-    #[command(flatten)]
-    pub(super) limits: crate::bayes::ArbitraryWindowLimitArgs,
-    /// Upper bound on neighbor pairs.
-    #[arg(long)]
-    pub(super) maximum_neighbor_pairs: usize,
-    /// Upper bound on draw node work.
-    #[arg(long)]
-    pub(super) maximum_draw_node_work: u64,
-    /// Maximum worker execution time in seconds.
-    #[arg(long)]
-    pub(super) timeout_seconds: u64,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct ArbitraryWindowLgcpFitProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) inputs: crate::bayes::ArbitraryWindowMembershipInputArgs,
-    #[command(flatten)]
-    pub(super) priors: crate::bayes::ArbitraryWindowPriorArgs,
-    #[command(flatten)]
-    pub(super) field: crate::bayes::LgcpFieldArgs,
-    #[command(flatten)]
-    pub(super) nuts: NutsArgs,
-    #[command(flatten)]
-    pub(super) limits: crate::bayes::ArbitraryWindowLimitArgs,
-    /// Upper bound on draw node work.
-    #[arg(long)]
-    pub(super) maximum_draw_node_work: u64,
-    #[command(flatten)]
-    pub(super) prediction: crate::bayes::LgcpPredictionArgs,
-    /// Maximum worker execution time in seconds.
-    #[arg(long)]
-    pub(super) timeout_seconds: u64,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct ReplicatedArbitraryWindowLgcpFitProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) inputs: crate::bayes::ReplicatedLgcpInputArgs,
-    #[command(flatten)]
-    pub(super) priors: crate::bayes::ReplicatedWindowPriorArgs,
-    #[command(flatten)]
-    pub(super) field: crate::bayes::LgcpFieldArgs,
-    #[command(flatten)]
-    pub(super) nuts: NutsArgs,
-    #[command(flatten)]
-    pub(super) limits: crate::bayes::ReplicatedLgcpLimitArgs,
-    /// Upper bound on draw node work.
-    #[arg(long)]
-    pub(super) maximum_draw_node_work: u64,
-    /// Maximum worker execution time in seconds.
-    #[arg(long)]
-    pub(super) timeout_seconds: u64,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct ReplicatedArbitraryWindowLgcpInferredKernelProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) inputs: crate::bayes::ReplicatedLgcpInputArgs,
-    #[command(flatten)]
-    pub(super) priors: crate::bayes::ReplicatedWindowPriorArgs,
-    #[command(flatten)]
-    pub(super) kernel: crate::bayes::InferredKernelPriorArgs,
-    #[command(flatten)]
-    pub(super) nuts: NutsArgs,
-    #[command(flatten)]
-    pub(super) limits: crate::bayes::ReplicatedLgcpLimitArgs,
-    /// Upper bound on draw node work.
-    #[arg(long)]
-    pub(super) maximum_draw_node_work: u64,
-    /// Upper bound on kernel cube work.
-    #[arg(long)]
-    pub(super) maximum_kernel_cube_work: u64,
-    /// Upper bound on tree depth.
-    #[arg(long)]
-    pub(super) maximum_tree_depth: u32,
-    /// Maximum worker execution time in seconds.
-    #[arg(long)]
-    pub(super) timeout_seconds: u64,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
+use crate::{bayes::Fit, spec_files::input_help};
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum ProjectCommand {
@@ -220,7 +50,7 @@ pub(crate) enum ProjectCommand {
     /// Measure embedding-vector dissimilarity across distance bins; cache results in a durable project.
     VectorSemivariogram(VectorSemivariogramProjectArgs),
     /// Measure local spatial association in multivariate observations; cache results in a durable project.
-    LocalMultivariateMoran(LocalMultivariateMoranProjectArgs),
+    LocalMultivariateMoran(InProject<crate::local_multivariate::Arguments>),
     /// Measure cross-covariance between embedding features by distance; cache results in a durable project.
     EmbeddingCrossCovarianceByDistance(EmbeddingCrossCovarianceByDistanceProjectArgs),
     /// Measure spatial mark dependence with an embedding kernel; cache results in a durable project.
@@ -241,7 +71,7 @@ pub(crate) enum ProjectCommand {
     /// Combine embedding kernels across declared spatial scales; cache results in a durable project.
     MultiscaleEmbeddingKernel(MultiscaleEmbeddingKernelProjectArgs),
     /// Retrieve embedding-nearest regions under a declared leakage policy; cache results in a durable project.
-    RegionRetrieval(RegionRetrievalProjectArgs),
+    RegionRetrieval(InProject<crate::bayes::RetrieveAnalogousRegionsArgs>),
     /// Compare marked spatial patterns before and after a declared transition; cache results in a durable project.
     MarkedPrepost(MarkedPrepostProjectArgs),
     /// Diffuse a signal on a sparse radius-neighbor graph; cache results in a durable project.
@@ -262,7 +92,7 @@ pub(crate) enum ProjectCommand {
     /// Infer a growth rate with sequentially tightened ABC tolerances; cache results in a durable project.
     SmcAbcGrowthFront(Box<InProject<crate::bayes::SmcAbcGrowthFrontArgs>>),
     /// Fit a regression whose selected coefficient varies over space; cache results in a durable project.
-    SpatialVaryingCoefficient(SpatialVaryingCoefficientProjectArgs),
+    SpatialVaryingCoefficient(InProject<crate::bayes::SpatialVaryingCoefficientArgs>),
     /// Estimate a three-dimensional K function in a declared window; cache results in a durable project.
     #[command(mut_args(input_help(
         "JSON spec: points, cuboid window, voxel_spacing, radii_um, correction and pair limit"
@@ -335,18 +165,20 @@ pub(crate) enum ProjectCommand {
     )))]
     NonstationaryAdaptiveWindowSpde(SpecProjectArgs),
     /// Evaluate an inhomogeneous Poisson likelihood in a polygonal window; cache results in a durable project.
-    ArbitraryWindowIppLikelihood(Box<ArbitraryWindowIppProjectArgs>),
+    ArbitraryWindowIppLikelihood(Box<InProject<crate::bayes::ArbitraryWindowIppLikelihoodArgs>>),
     /// Fit a Poisson intensity model in a polygonal observation window; cache results in a durable project.
-    FitArbitraryWindowIpp(Box<ArbitraryWindowIppFitProjectArgs>),
+    FitArbitraryWindowIpp(Box<InProject<crate::bayes::ArbitraryWindowIppFitArgs>>),
     /// Compare observed spatial summaries with posterior predictions for a polygonal-window Poisson intensity model; cache results in a durable project.
-    ArbitraryWindowIppSpatialPpc(Box<ArbitraryWindowIppSpatialPpcProjectArgs>),
+    ArbitraryWindowIppSpatialPpc(Box<InProject<crate::bayes::ArbitraryWindowIppSpatialPpcArgs>>),
     /// Fit a log-Gaussian Cox process in a polygonal observation window; cache results in a durable project.
-    ArbitraryWindowLgcp(Box<ArbitraryWindowLgcpFitProjectArgs>),
+    ArbitraryWindowLgcp(Box<InProject<crate::bayes::ArbitraryWindowLgcpFitArgs>>),
     /// Fit a log-Gaussian Cox process across replicated polygonal windows; cache results in a durable project.
-    ReplicatedArbitraryWindowLgcp(Box<ReplicatedArbitraryWindowLgcpFitProjectArgs>),
+    ReplicatedArbitraryWindowLgcp(
+        Box<InProject<crate::bayes::ReplicatedArbitraryWindowLgcpFitArgs>>,
+    ),
     /// Infer shared kernel parameters across replicated spatial intensity fields; cache results in a durable project.
     ReplicatedArbitraryWindowLgcpInferredKernel(
-        Box<ReplicatedArbitraryWindowLgcpInferredKernelProjectArgs>,
+        Box<InProject<crate::bayes::ReplicatedArbitraryWindowLgcpInferredKernelArgs>>,
     ),
     /// Fit cell-type intensities across replicated windows; cache results in a durable project.
     ReplicatedArbitraryWindowMultitypeLgcp(
@@ -365,7 +197,9 @@ pub(crate) enum ProjectCommand {
     /// Fit a joint model of replicated locations and scalar marks; cache results in a durable project.
     JointReplicatedLocationMark(Box<joint_location_mark::ProjectArgs>),
     /// Fit a Gaussian model with crossed and nested grouping effects; cache results in a durable project.
-    GaussianCrossedNestedHierarchy(Box<gaussian_crossed_nested_hierarchy::ProjectArgs>),
+    GaussianCrossedNestedHierarchy(
+        Box<InProject<crate::bayes::gaussian_crossed_nested_hierarchy::Options>>,
+    ),
     /// Fit cell-type probabilities conditional on observed locations; cache results in a durable project.
     ConditionalMultitypeMark(Box<InProject<crate::bayes::ConditionalMultitypeMarkArgs>>),
     /// Fit location-conditional cell-type probabilities across replicates; cache results in a durable project.
@@ -373,35 +207,35 @@ pub(crate) enum ProjectCommand {
         Box<InProject<crate::bayes::ReplicatedConditionalMultitypeMarkArgs>>,
     ),
     /// Fit a Gaussian mean with a conjugate normal prior; cache results in a durable project.
-    NormalMean(NormalMeanProjectArgs),
+    NormalMean(InProject<crate::bayes::NormalMeanArgs>),
     /// Fit a Gaussian hierarchy across patients; cache results in a durable project.
-    HierarchicalNormal(HierarchicalNormalProjectArgs),
+    HierarchicalNormal(InProject<Fit<crate::bayes::NormalObservations>>),
     /// Fit a robust Student-t hierarchy across patients; cache results in a durable project.
-    StudentTHierarchy(ModelProjectArgs<crate::bayes::StudentTArgs>),
+    StudentTHierarchy(InProject<Fit<crate::bayes::StudentTArgs>>),
     /// Fit patient success counts with beta-binomial overdispersion; cache results in a durable project.
-    BetaBinomialHierarchy(ModelProjectArgs<crate::bayes::BetaBinomialArgs>),
+    BetaBinomialHierarchy(InProject<Fit<crate::bayes::BetaBinomialArgs>>),
     /// Estimate a group contrast in beta-binomial counts; cache results in a durable project.
-    BetaBinomialGroupRegression(ModelProjectArgs<crate::bayes::BetaBinomialGroupArgs>),
+    BetaBinomialGroupRegression(InProject<Fit<crate::bayes::BetaBinomialGroupArgs>>),
     /// Estimate group differences in multitype count compositions; cache results in a durable project.
-    DirichletMultinomialGroup(ModelProjectArgs<crate::bayes::DirichletGroupArgs>),
+    DirichletMultinomialGroup(InProject<Fit<crate::bayes::DirichletGroupArgs>>),
     /// Estimate group effects on ordered outcomes; cache results in a durable project.
-    OrdinalGroup(ModelProjectArgs<crate::bayes::OrdinalGroupArgs>),
+    OrdinalGroup(InProject<Fit<crate::bayes::OrdinalGroupArgs>>),
     /// Fit ordered outcomes with site variation; cache results in a durable project.
-    OrdinalGroupSiteHierarchy(ModelProjectArgs<crate::bayes::OrdinalSiteArgs>),
+    OrdinalGroupSiteHierarchy(InProject<Fit<crate::bayes::OrdinalSiteArgs>>),
     /// Allow group effects to vary across ordered-outcome cutpoints; cache results in a durable project.
-    NonproportionalOrdinalGroupSite(ModelProjectArgs<crate::bayes::NonproportionalOrdinalArgs>),
+    NonproportionalOrdinalGroupSite(InProject<Fit<crate::bayes::NonproportionalOrdinalArgs>>),
     /// Compare ordinal models by holding out entire sites; cache results in a durable project.
-    OrdinalSiteHeldoutComparison(ModelProjectArgs<crate::bayes::OrdinalHeldoutArgs>),
+    OrdinalSiteHeldoutComparison(InProject<Fit<crate::bayes::OrdinalHeldoutArgs>>),
     /// Separate group effects on presence and positive abundance; cache results in a durable project.
-    HurdleBetaBinomialGroup(ModelProjectArgs<crate::bayes::HurdleBetaBinomialArgs>),
+    HurdleBetaBinomialGroup(InProject<Fit<crate::bayes::HurdleBetaBinomialArgs>>),
     /// Estimate group and gender effects in beta-binomial counts; cache results in a durable project.
-    BetaBinomialGroupGenderRegression(ModelProjectArgs<crate::bayes::BetaBinomialGenderArgs>),
+    BetaBinomialGroupGenderRegression(InProject<Fit<crate::bayes::BetaBinomialGenderArgs>>),
     /// Fit beta-binomial counts with patient and slide variation; cache results in a durable project.
-    BetaBinomialGroupGenderSlideHierarchy(ModelProjectArgs<crate::bayes::BetaBinomialSlideArgs>),
+    BetaBinomialGroupGenderSlideHierarchy(InProject<Fit<crate::bayes::BetaBinomialSlideArgs>>),
     /// Fit a log-Gaussian Cox-process intensity on a rectangular grid; cache results in a durable project.
-    GriddedLgcp(ModelProjectArgs<crate::bayes::GriddedLgcpModelArgs>),
+    GriddedLgcp(InProject<Fit<crate::bayes::GriddedLgcpModelArgs>>),
     /// Align samples using both feature costs and within-sample structure; cache results in a durable project.
-    FusedGromovWasserstein(FusedGromovWassersteinProjectArgs),
+    FusedGromovWasserstein(InProject<crate::bayes::FgwArgs>),
 }
 
 /// A command's own arguments plus the durable project it runs in.
@@ -444,7 +278,7 @@ pub(crate) struct TestCellPatchComplementarityProjectArgs {
     /// Candidate ridge penalties considered during predictive tuning.
     #[arg(long, value_delimiter = ',', required = true)]
     pub(super) ridge_alphas: Vec<f64>,
-    /// Number of randomized label or residual assignments.
+    /// Number of random sign-flip assignments of the within-patient error differences.
     #[arg(long)]
     pub(super) permutations: usize,
     /// Random seed for reproducible simulation or inference.
@@ -842,46 +676,6 @@ pub(crate) struct VectorSemivariogramProjectArgs {
 }
 
 #[derive(Debug, clap::Args)]
-pub(crate) struct LocalMultivariateMoranProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// CSV: point_id, permutation_stratum, x_um, y_um, marks; or cell_id, x_um, y_um, cellvit_pc_*.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Observation-window geometry used for spatial integration or edge correction.
-    #[arg(long)]
-    pub(super) window: PathBuf,
-    /// Spatial radius in micrometers.
-    #[arg(long)]
-    pub(super) radius_um: f64,
-    /// Number of within-stratum permutations of complete mark vectors.
-    #[arg(long)]
-    pub(super) permutations: usize,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    pub(super) seed: u64,
-    /// Upper bound on points.
-    #[arg(long)]
-    pub(super) maximum_points: usize,
-    /// Upper bound on dimension.
-    #[arg(long)]
-    pub(super) maximum_dimension: usize,
-    /// Upper bound on directed edges.
-    #[arg(long)]
-    pub(super) maximum_directed_edges: usize,
-    /// Upper bound on permutation edge evaluations.
-    #[arg(long)]
-    pub(super) maximum_permutation_edge_evaluations: usize,
-    /// Maximum working memory in mebibytes.
-    #[arg(long)]
-    pub(super) memory_budget_mib: usize,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
 pub(crate) struct EmbeddingCrossCovarianceByDistanceProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
@@ -965,9 +759,9 @@ pub(crate) struct EmbeddingSpatialDependenceEnvelopeProjectArgs {
     #[arg(long)]
     pub(super) bins: PathBuf,
     /// Spatial dependence curve to compare with the null envelope.
-    #[arg(long)]
+    #[arg(long, value_parser = ["vector_semivariogram"])]
     pub(super) curve: String,
-    /// Number of randomized label or residual assignments.
+    /// Number of within-stratum permutations of complete embedding rows.
     #[arg(long)]
     pub(super) permutations: u32,
     /// Significance level or excluded tail probability for the reported inference.
@@ -1042,7 +836,7 @@ pub(crate) struct GraphSmoothnessPermutationTestProjectArgs {
     /// Graph Laplacian.
     #[arg(long, value_parser = ["combinatorial", "symmetric_normalized"])]
     pub(super) laplacian: String,
-    /// Number of randomized label or residual assignments.
+    /// Number of within-stratum permutations of complete signal rows.
     #[arg(long)]
     pub(super) permutations: u32,
     /// Random seed for reproducible simulation or inference.
@@ -1126,31 +920,6 @@ pub(crate) struct MultiscaleEmbeddingKernelLimits {
 }
 
 #[derive(Debug, clap::Args)]
-pub(crate) struct RegionRetrievalProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// Reference regions to search for nearest neighbors.
-    #[arg(long)]
-    pub(super) training: PathBuf,
-    /// Query regions to compare with the reference embedding collection.
-    #[arg(long)]
-    pub(super) query: PathBuf,
-    /// Number of neighboring regions to retrieve.
-    #[arg(long)]
-    pub(super) k: u32,
-    /// Exclusion rule: exclude_same_patient or exclude_same_patient_and_site.
-    #[arg(long)]
-    pub(super) leakage_policy: String,
-    /// Upper bound on component candidate visits.
-    #[arg(long)]
-    pub(super) maximum_component_candidate_visits: u64,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
 pub(crate) struct MarkedPrepostProjectArgs {
     /// Directory of the durable project used to cache this analysis.
     #[arg(long)]
@@ -1168,138 +937,4 @@ pub(crate) struct MarkedPrepostProjectArgs {
     /// the pair comparable when the two analyses carry different case IDs.
     #[arg(long)]
     pub(super) patient_id: Option<String>,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct SpatialVaryingCoefficientProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// CSV with coordinate_id, x_um, response y, then the columns named by
-    /// --global-predictor-name and --spatial-predictor-name.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Predictor assigned a spatially constant regression coefficient.
-    #[arg(long)]
-    pub(super) global_predictor_name: String,
-    /// Predictor whose regression coefficient varies over space.
-    #[arg(long)]
-    pub(super) spatial_predictor_name: String,
-    /// Prior mean for intercept.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(super) intercept_prior_mean: f64,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    pub(super) intercept_prior_sd: f64,
-    /// Prior scale for coefficient.
-    #[arg(long)]
-    pub(super) coefficient_prior_sd: f64,
-    /// Prior scale for amplitude.
-    #[arg(long)]
-    pub(super) amplitude_prior_sd: f64,
-    /// Prior scale, in micrometers, for length scale.
-    #[arg(long)]
-    pub(super) length_scale_prior_sd_um: f64,
-    /// Known observation-noise standard deviation.
-    #[arg(long)]
-    pub(super) known_noise_sd: f64,
-    /// Diagonal stabilization added to covariance matrices.
-    #[arg(long)]
-    pub(super) jitter: f64,
-    #[command(flatten)]
-    pub(super) nuts: NutsArgs,
-    /// Maximum worker execution time in seconds.
-    #[arg(long)]
-    pub(super) timeout_seconds: u64,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct NormalMeanProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// CSV with a single observation column.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Mean of the prior distribution.
-    #[arg(long, allow_hyphen_values = true)]
-    pub(super) prior_mean: f64,
-    /// Scale of the prior distribution.
-    #[arg(long)]
-    pub(super) prior_sd: f64,
-    /// Known standard deviation of Gaussian observation noise.
-    #[arg(long)]
-    pub(super) known_sigma: f64,
-    #[command(flatten)]
-    pub(super) nuts: NutsArgs,
-    /// Maximum worker execution time in seconds.
-    #[arg(long)]
-    pub(super) timeout_seconds: u64,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct HierarchicalNormalProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// CSV with patient_id and observation columns.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    #[command(flatten)]
-    pub(super) model: crate::bayes::HierarchicalNormalModelArgs,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct ModelProjectArgs<M: clap::Args> {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    #[command(flatten)]
-    pub(super) model: M,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
-}
-
-#[derive(Debug, clap::Args)]
-pub(crate) struct FusedGromovWassersteinProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    pub(super) project: PathBuf,
-    /// JSON source and target supports (id, mass, features) with row-major structure matrices.
-    #[arg(long)]
-    pub(super) input: PathBuf,
-    /// Weight of structural cost relative to feature cost in the fused transport objective.
-    #[arg(long)]
-    pub(super) alpha: f64,
-    /// Entropy regularization strength of the transport objective.
-    #[arg(long)]
-    pub(super) epsilon: f64,
-    /// Scale applied to feature dissimilarities in the transport objective.
-    #[arg(long)]
-    pub(super) feature_scale: f64,
-    /// Scale applied to structural dissimilarities in the transport objective.
-    #[arg(long)]
-    pub(super) structure_scale: f64,
-    /// Numerical tolerance used by the algorithm.
-    #[arg(long)]
-    pub(super) tolerance: f64,
-    /// Upper bound on iterations.
-    #[arg(long)]
-    pub(super) maximum_iterations: u32,
-    /// Maximum worker execution time in seconds.
-    #[arg(long)]
-    pub(super) timeout_seconds: u64,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    pub(super) out: PathBuf,
 }

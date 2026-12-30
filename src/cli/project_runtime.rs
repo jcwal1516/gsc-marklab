@@ -56,14 +56,8 @@ pub(super) fn source_artifact(path: &std::path::Path, kind: &str) -> Result<Arti
         }
     })?;
     let mut digest = ContentDigest::builder();
-    let copied =
-        std::io::copy(&mut file, &mut digest).map_err(|source| MarklabError::io(path, source))?;
+    std::io::copy(&mut file, &mut digest).map_err(|source| MarklabError::io(path, source))?;
     let (digest, byte_len) = digest.finish();
-    if copied != byte_len {
-        return Err(MarklabError::Validation(
-            "source hashing byte count mismatch".to_owned(),
-        ));
-    }
     ArtifactRef::new(kind, digest, byte_len)
         .map_err(|error| MarklabError::Validation(error.to_string()))
 }
@@ -95,7 +89,7 @@ fn executable_artifact() -> Result<ArtifactRef> {
     let path = std::env::current_exe().map_err(MarklabError::CommandIo)?;
     let mut file = File::open(&path).map_err(|source| MarklabError::io(&path, source))?;
     let mut digest = ContentDigest::builder();
-    let copied = bounded_file::copy(
+    bounded_file::copy(
         &mut file,
         &mut digest,
         MAXIMUM_EXECUTABLE_BYTES,
@@ -103,11 +97,6 @@ fn executable_artifact() -> Result<ArtifactRef> {
     )
     .map_err(|source| MarklabError::io(&path, source))?;
     let (digest, byte_len) = digest.finish();
-    if copied != byte_len {
-        return Err(MarklabError::Validation(
-            "executable hashing byte count mismatch".to_owned(),
-        ));
-    }
     ArtifactRef::new("application/vnd.marklab.executable", digest, byte_len)
         .map_err(|error| MarklabError::Validation(error.to_string()))
 }

@@ -27,5 +27,5 @@ Hold out `external_cohort` or leave one patient out. Keep feature extraction,
 selection and thresholds independent of held-out patients.
 
 `ci95`/`mean_ci95` resample patients conditional on predictions.
-`shift_um` tests displaced regions. Geometry and rank agreement alone establish
+`shift_um` tests displaced regions, matching centres within 1e-6 µm. Geometry and rank agreement alone establish
 neither calibration nor diagnostic accuracy.

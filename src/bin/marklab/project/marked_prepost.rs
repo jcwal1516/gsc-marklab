@@ -2,7 +2,7 @@ use super::{
     bayes, cache_status_name, invalid, source_artifact, ArtifactRef, CacheKeyMaterial, CliError,
     ContentDigest, MarkedPatternResult, MarkedPrePostNode, MarkedPrepostProjectArgs, NodeError,
     NodeId, NodeSpec, Path, PathBuf, ResultDocument, Session, WorkflowGraph, WorkflowNode,
-    MARKED_RESULT_KIND, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES,
+    MARKED_RESULT_KIND, MAXIMUM_INPUT_BYTES,
 };
 use marklab::{
     cli::{decode_result_document, encode_result_document},
@@ -31,11 +31,7 @@ pub(super) fn run_marked_prepost(args: MarkedPrepostProjectArgs) -> Result<(), C
     let pre = MarkedResultImportNode::new("marked-pre-import", pre_path, pre_source.clone())?;
     let post = MarkedResultImportNode::new("marked-post-import", post_path, post_source.clone())?;
 
-    let mut session = Session::open(
-        &project_path,
-        &[pre_source, post_source],
-        MAXIMUM_RESULT_BYTES,
-    )?;
+    let mut session = Session::open(&project_path, &[pre_source, post_source])?;
     let import_graph =
         WorkflowGraph::new([pre.spec().clone(), post.spec().clone()]).map_err(invalid)?;
     let import_schema = ("marklab.marked_pattern_result", 1);

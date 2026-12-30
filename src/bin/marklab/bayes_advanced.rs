@@ -10,7 +10,7 @@ use marklab_core::backend::sha256_hex;
 
 use super::topology::{publish_json, read_input, read_required};
 use crate::cli_error::{into_marklab_error, schema_error, CliError};
-use crate::spec_files::SpecFiles;
+use crate::spec_files::{input_help, SpecFiles};
 use crate::worker_process::{installed_worker, run_python_worker, WorkerBackend};
 use marklab_core::backend::versions::NUMPY_VERSION;
 use marklab_core::backend::versions::PYTHON_VERSION;
@@ -33,23 +33,15 @@ pub(crate) enum AdvancedBayesCommand {
     /// Sample a normal-mean posterior with fixed-step Hamiltonian Monte Carlo.
     HmcNormal(SpecFiles),
     /// Fit a Bayesian Thomas cluster process (birth-death MCMC, pooled across patients).
-    AdvancedCluster {
-        /// JSON specification containing patterns, priors, sampler and resource limits.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the analysis output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    #[command(mut_args(input_help(
+        "JSON specification containing patterns, priors, sampler and resource limits"
+    )))]
+    AdvancedCluster(SpecFiles),
     /// Run simulation-based calibration of the Bayesian Thomas cluster sampler.
-    AdvancedClusterSbc {
-        /// JSON specification containing the window, priors, sampler and calibration policy.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the calibration output.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    #[command(mut_args(input_help(
+        "JSON specification containing the window, priors, sampler and calibration policy"
+    )))]
+    AdvancedClusterSbc(SpecFiles),
     /// Fit rectangular-mesh SPDE intensity and spatial-factor models.
     SpdeSuite(SpecFiles),
     /// Fit a spatial factor on an adaptive mesh inside a polygonal window.
@@ -61,10 +53,10 @@ pub(crate) enum AdvancedBayesCommand {
 pub(crate) fn run_cli(command: AdvancedBayesCommand) -> Result<(), CliError> {
     match command {
         AdvancedBayesCommand::HmcNormal(files) => run("hmc_normal", files),
-        AdvancedBayesCommand::AdvancedCluster { input, out } => {
+        AdvancedBayesCommand::AdvancedCluster(SpecFiles { input, out }) => {
             crate::bayes_thomas_cluster::run_fit(&input, &out)
         }
-        AdvancedBayesCommand::AdvancedClusterSbc { input, out } => {
+        AdvancedBayesCommand::AdvancedClusterSbc(SpecFiles { input, out }) => {
             crate::bayes_thomas_cluster::run_sbc(&input, &out)
         }
         AdvancedBayesCommand::SpdeSuite(files) => run("spde_suite", files),

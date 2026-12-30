@@ -3,9 +3,13 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use marklab_data::CellId;
+use marklab_project::ContentDigest;
 
-use super::{logical::validate_stock_columns, ColumnarError};
-use crate::{CellEmbeddingRowLink, EmbeddingError, EmbeddingStatus, ExpectedCellSet};
+use super::{logical::validate_stock_columns, ColumnarError, EmbeddingColumnarBudgets};
+use crate::{
+    table::EmbeddingQcAccumulator, CellEmbeddingRowLink, CellEmbeddingTable, EmbeddingError,
+    EmbeddingQcSummary, EmbeddingStatus, ExpectedCellSet, VerifiedCellEmbeddingArtifactGraph,
+};
 
 pub(crate) fn typed_column<T: 'static>(
     batch: &RecordBatch,
@@ -84,6 +88,8 @@ pub(crate) struct CellBatchFailures {
     pub(crate) cell_order: ColumnarError,
     pub(crate) status: ColumnarError,
     pub(crate) component: ColumnarError,
+    pub(crate) row_count: ColumnarError,
+    pub(crate) logical_digest: ColumnarError,
 }
 
 impl CellBatchFailures {
@@ -99,6 +105,91 @@ impl CellBatchFailures {
             _ => self.component,
         }
     }
+}
+
+pub(crate) type CellRowVisitor<'a> =
+    &'a mut dyn FnMut(&CellId, EmbeddingStatus, &[f32]) -> Result<(), ColumnarError>;
+
+/// Builds the table from the rows that `visit_rows` decodes. The caller has charged its memory.
+pub(crate) fn materialize_cell_table(
+    expected: &ExpectedCellSet,
+    graph: VerifiedCellEmbeddingArtifactGraph,
+    dimension: u32,
+    declared_logical_digest: ContentDigest,
+    budgets: EmbeddingColumnarBudgets,
+    failures: CellBatchFailures,
+    visit_rows: impl FnOnce(CellRowVisitor<'_>) -> Result<(), ColumnarError>,
+) -> Result<CellEmbeddingTable, ColumnarError> {
+    let row_count = expected.cells().len();
+    let component_count = row_count
+        .checked_mul(usize::try_from(dimension).map_err(|_| ColumnarError::SizeOverflow)?)
+        .ok_or(ColumnarError::SizeOverflow)?;
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(component_count)
+        .map_err(|_| ColumnarError::AllocationFailed {
+            requested: component_count.saturating_mul(size_of::<f32>()),
+        })?;
+    let mut statuses = Vec::new();
+    statuses
+        .try_reserve_exact(row_count)
+        .map_err(|_| ColumnarError::AllocationFailed {
+            requested: row_count.saturating_mul(size_of::<EmbeddingStatus>()),
+        })?;
+    visit_rows(&mut |_, status, vector| {
+        statuses.push(status);
+        values.extend_from_slice(vector);
+        Ok(())
+    })?;
+    if values.len() != component_count || statuses.len() != row_count {
+        return Err(failures.row_count);
+    }
+    let table = CellEmbeddingTable::from_physical_values(
+        dimension,
+        expected,
+        graph.expected_cells_artifact_id,
+        graph.provenance_artifact_id,
+        graph.row_link_logical_digest,
+        Some(statuses),
+        values,
+        budgets.maximum_retained_bytes(),
+    )
+    .map_err(|error| failures.table_construction(error))?;
+    if table.qc_summary().logical_digest() != declared_logical_digest {
+        return Err(failures.logical_digest);
+    }
+    Ok(table)
+}
+
+/// Checks the rows that `visit_rows` decodes against the declared digest without keeping them.
+pub(crate) fn scan_cell_table(
+    expected: &ExpectedCellSet,
+    graph: VerifiedCellEmbeddingArtifactGraph,
+    dimension: u32,
+    declared_logical_digest: ContentDigest,
+    failures: CellBatchFailures,
+    visit_rows: impl FnOnce(CellRowVisitor<'_>) -> Result<(), ColumnarError>,
+) -> Result<EmbeddingQcSummary, ColumnarError> {
+    let construction = |error| failures.table_construction(error);
+    let mut accumulator = EmbeddingQcAccumulator::new(
+        graph.expected_cells_artifact_id,
+        graph.provenance_artifact_id,
+        graph.row_link_logical_digest,
+        dimension,
+        expected.cells().len(),
+    )
+    .map_err(construction)?;
+    visit_rows(&mut |cell_id, status, vector| {
+        let vector = (status == EmbeddingStatus::Present).then_some(vector);
+        accumulator
+            .push(cell_id, status, vector)
+            .map_err(construction)
+    })?;
+    let summary = accumulator.finish().map_err(construction)?;
+    if summary.logical_digest() != declared_logical_digest {
+        return Err(failures.logical_digest);
+    }
+    Ok(summary)
 }
 
 pub(crate) fn visit_cell_embedding_batch<F>(

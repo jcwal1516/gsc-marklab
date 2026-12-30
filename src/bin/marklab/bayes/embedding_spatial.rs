@@ -16,6 +16,7 @@ use super::cli_schema::ProjectedEmbeddingVariogramsArgs;
 use super::cli_schema::VectorSemivariogramArgs;
 use super::worker_identity;
 use super::{call_worker, read_input};
+use crate::codecs::read_feature_rows;
 
 const WORKER: &str = "marklab_scipy_projected_variograms_worker.py";
 
@@ -184,100 +185,51 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, CliError> {
 pub(crate) fn read_projected_points(
     bytes: &[u8],
 ) -> Result<(Vec<ProjectedEmbeddingPoint>, Vec<String>), CliError> {
-    let mut reader = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(false)
-        .from_reader(bytes);
-    let headers = reader.headers()?.clone();
-    if headers.len() < 8
-        || headers.iter().take(6).collect::<Vec<_>>()
-            != [
-                "object_id",
-                "biological_unit",
-                "split",
-                "permutation_stratum",
-                "x_um",
-                "y_um",
-            ]
-    {
-        return Err(CliError::Input(
-            "projected embedding input requires identity, split, stratum, coordinates, and at least two embedding_* columns"
-                .into(),
-        ));
-    }
-    let feature_names = headers
-        .iter()
-        .skip(6)
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    let mut points = Vec::new();
-    for record in reader.records() {
-        let record = record?;
-        let parse = |index: usize| {
-            record[index].parse::<f64>().map_err(|_| {
-                CliError::Input(format!(
-                    "projected embedding numeric value in column {} is invalid",
-                    &headers[index]
-                ))
+    read_feature_rows(
+        bytes,
+        &[
+            "object_id",
+            "biological_unit",
+            "split",
+            "permutation_stratum",
+            "x_um",
+            "y_um",
+        ],
+        2,
+        "projected embedding input requires identity, split, stratum, coordinates, and at least two embedding_* columns",
+        "projected embedding numeric value in column",
+        |row| {
+            Ok(ProjectedEmbeddingPoint {
+                object_id: row.text(0),
+                biological_unit: row.text(1),
+                split: row.text(2),
+                permutation_stratum: row.text(3),
+                x_um: row.number(4)?,
+                y_um: row.number(5)?,
+                embedding: row.features()?,
             })
-        };
-        points.push(ProjectedEmbeddingPoint {
-            object_id: record[0].to_owned(),
-            biological_unit: record[1].to_owned(),
-            split: record[2].to_owned(),
-            permutation_stratum: record[3].to_owned(),
-            x_um: parse(4)?,
-            y_um: parse(5)?,
-            embedding: (6..record.len())
-                .map(parse)
-                .collect::<Result<Vec<_>, _>>()?,
-        });
-    }
-    Ok((points, feature_names))
+        },
+    )
 }
 
 pub(crate) fn read_points(
     bytes: &[u8],
 ) -> Result<(Vec<EmbeddingSpatialPoint>, Vec<String>), CliError> {
-    let mut reader = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(false)
-        .from_reader(bytes);
-    let headers = reader.headers()?.clone();
-    if headers.len() < 5
-        || headers.iter().take(3).collect::<Vec<_>>() != ["object_id", "x_um", "y_um"]
-    {
-        return Err(CliError::Input(
-            "embedding input requires object_id,x_um,y_um and at least two embedding_* columns"
-                .into(),
-        ));
-    }
-    let feature_names = headers
-        .iter()
-        .skip(3)
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    let mut points = Vec::new();
-    for record in reader.records() {
-        let record = record?;
-        let parse = |index: usize| {
-            record[index].parse::<f64>().map_err(|_| {
-                CliError::Input(format!(
-                    "embedding numeric value in column {} is invalid",
-                    &headers[index]
-                ))
+    read_feature_rows(
+        bytes,
+        &["object_id", "x_um", "y_um"],
+        2,
+        "embedding input requires object_id,x_um,y_um and at least two embedding_* columns",
+        "embedding numeric value in column",
+        |row| {
+            Ok(EmbeddingSpatialPoint {
+                object_id: row.text(0),
+                x_um: row.number(1)?,
+                y_um: row.number(2)?,
+                embedding: row.features()?,
             })
-        };
-        points.push(EmbeddingSpatialPoint {
-            object_id: record[0].to_owned(),
-            x_um: parse(1)?,
-            y_um: parse(2)?,
-            embedding: (3..record.len())
-                .map(parse)
-                .collect::<Result<Vec<_>, _>>()?,
-        });
-    }
-    Ok((points, feature_names))
+        },
+    )
 }
 
 fn read_points_with_npy(

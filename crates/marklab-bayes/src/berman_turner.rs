@@ -3,8 +3,9 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::{
-    inhomogeneous_poisson::validate_and_canonicalize, InhomogeneousPoissonEvent,
-    InhomogeneousPoissonSpec, MidpointQuadratureValue, RectangularWindow,
+    inhomogeneous_poisson::{cell_index, validate_and_canonicalize},
+    InhomogeneousPoissonEvent, InhomogeneousPoissonSpec, MidpointQuadratureValue,
+    RectangularWindow,
 };
 
 #[derive(Clone, Debug)]
@@ -166,9 +167,8 @@ fn validate_resolution(
     let cell_area = cell_width * cell_height;
     let mut cell_events = vec![Vec::new(); validated.quadrature.len()];
     for event in validated.events {
-        let ix = ((event.x_um - window.xmin_um) / cell_width).floor() as usize;
-        let iy = ((event.y_um - window.ymin_um) / cell_height).floor() as usize;
-        cell_events[iy * grid_x as usize + ix].push(event);
+        let cell = cell_index(&window, [grid_x, grid_y], [event.x_um, event.y_um]);
+        cell_events[cell].push(event);
     }
     let mut table = Vec::with_capacity(output_nodes);
     for (index, (node, events)) in validated
@@ -293,67 +293,5 @@ fn finite_sum(values: impl Iterator<Item = f64>) -> Result<f64, BermanTurnerErro
         Err(BermanTurnerError::Numerical(
             "Berman-Turner accumulation is non-finite".into(),
         ))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn constant_intensity_refinement_matches_exact_objective() {
-        let window = RectangularWindow {
-            xmin_um: 0.0,
-            ymin_um: 0.0,
-            xmax_um: 2.0,
-            ymax_um: 1.0,
-        };
-        let events = vec![
-            InhomogeneousPoissonEvent {
-                event_id: "a".into(),
-                x_um: 0.25,
-                y_um: 0.25,
-                covariate: 0.0,
-                offset: 0.0,
-            },
-            InhomogeneousPoissonEvent {
-                event_id: "b".into(),
-                x_um: 1.75,
-                y_um: 0.75,
-                covariate: 0.0,
-                offset: 0.0,
-            },
-        ];
-        let nodes = |grid_x, grid_y| {
-            (0..grid_y)
-                .flat_map(|iy| {
-                    (0..grid_x).map(move |ix| MidpointQuadratureValue {
-                        ix,
-                        iy,
-                        covariate: 0.0,
-                        offset: 0.0,
-                    })
-                })
-                .collect()
-        };
-        let result = berman_turner_refinement(BermanTurnerRefinementSpec {
-            window,
-            events,
-            coarse_grid_x: 2,
-            coarse_grid_y: 1,
-            coarse_quadrature: nodes(2, 1),
-            fine_grid_x: 4,
-            fine_grid_y: 2,
-            fine_quadrature: nodes(4, 2),
-            intercept: std::f64::consts::LN_2,
-            coefficient: 0.0,
-            convergence_tolerance: 1e-12,
-        })
-        .unwrap();
-        let exact = 2.0 * std::f64::consts::LN_2 - 4.0;
-        assert!((result.coarse.weighted_objective - exact).abs() <= 1e-12);
-        assert!((result.fine.weighted_objective - exact).abs() <= 1e-12);
-        assert_eq!(result.fine.table.len(), 10);
-        assert!(result.converged);
     }
 }

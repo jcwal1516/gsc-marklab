@@ -1,12 +1,16 @@
 use std::collections::HashSet;
 
+use marklab_core::Enclosure;
+
 use super::{
     inference_design::{
         compile_population_independence, is_group_a, validate_permutation_count,
         validate_two_group_labels,
     },
-    neumaier_sum, BlockedResult, CohortInferenceError, InferenceAlternative,
-    PatientExchangeabilityBlock, MAXIMUM_PATIENTS,
+    neumaier_sum,
+    numeric::largest_magnitude,
+    BlockedResult, CohortInferenceError, InferenceAlternative, PatientExchangeabilityBlock,
+    MAXIMUM_PATIENTS,
 };
 
 const FUNCTIONAL_PERMUTATION_NAMESPACE: u64 = 0x6675_6e63_5f70_6572;
@@ -94,9 +98,21 @@ fn run(
         InferenceAlternative::Greater,
     )?;
     let observed = evaluate(curves, &labels, spec.statistic)?;
-    let p_value = design.label_p_value(&labels, observed.statistic, |labels| {
-        Ok(evaluate(curves, labels, spec.statistic)?.statistic)
-    })?;
+    let magnitudes = (0..axis_len)
+        .map(|index| largest_magnitude(curves.iter().map(|curve| curve.values[index])))
+        .collect::<Vec<_>>();
+    // The group means add at most ten units of 2^-53 and the integral one per axis point.
+    let norm_error = (axis_len + 10) as f64
+        * f64::EPSILON
+        * integrated_square(&curves[0].axis, &magnitudes).sqrt();
+    let p_value = design.label_p_value(
+        &labels,
+        Enclosure::squared_norm(observed.statistic, norm_error),
+        |labels| {
+            let statistic = evaluate(curves, labels, spec.statistic)?.statistic;
+            Ok(Enclosure::squared_norm(statistic, norm_error))
+        },
+    )?;
     let result = FunctionalPermutationResult {
         axis: curves[0].axis.clone(),
         group_a_count: observed.group_a_count,
@@ -219,15 +235,7 @@ fn evaluate(
         .map(|(a, b)| a - b)
         .collect::<Vec<_>>();
     let value = match statistic {
-        FunctionalTestStatistic::L2 => curves[0]
-            .axis
-            .windows(2)
-            .zip(difference.windows(2))
-            .map(|(axis, values)| {
-                let width = axis[1] - axis[0];
-                width * (values[0] * values[0] + values[1] * values[1]) / 2.0
-            })
-            .sum::<f64>(),
+        FunctionalTestStatistic::L2 => integrated_square(&curves[0].axis, &difference),
     };
     if difference.iter().any(|value| !value.is_finite()) || !value.is_finite() {
         return Err(CohortInferenceError::NumericalFailure(
@@ -242,6 +250,17 @@ fn evaluate(
         difference,
         statistic: value,
     })
+}
+
+/// Trapezoidal integral of the squared values.
+fn integrated_square(axis: &[f64], values: &[f64]) -> f64 {
+    axis.windows(2)
+        .zip(values.windows(2))
+        .map(|(axis, values)| {
+            let width = axis[1] - axis[0];
+            width * (values[0] * values[0] + values[1] * values[1]) / 2.0
+        })
+        .sum()
 }
 
 fn work_limit_error() -> CohortInferenceError {

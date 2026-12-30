@@ -1,10 +1,13 @@
 use std::collections::{BTreeMap, HashSet};
 
 use super::{
-    covariate::{standardize_columns, validate_nuisance_names, validate_spec, StandardizedColumns},
+    covariate::{
+        column_magnitudes, standardize_columns, validate_nuisance_names, validate_spec,
+        StandardizedColumns,
+    },
     freedman_lane,
     inference_design::{design_error, is_group_a},
-    numeric::stable_mean,
+    numeric::{largest_magnitude, stable_mean},
     ols::permuted_fit_work,
     CohortInferenceError, CovariatePermutationSpec, InferenceDesign, PermutationAlternative,
     MAXIMUM_PATIENTS,
@@ -78,6 +81,12 @@ pub fn cluster_covariate_matrix_freedman_lane(
         },
     )?;
     columns.insert(0, vec![1.0; clusters.len()]);
+    let mut column_magnitudes = column_magnitudes(
+        records.iter().map(|record| record.covariates.as_slice()),
+        &scales,
+    );
+    column_magnitudes.insert(0, 1.0);
+    let outcome_magnitude = largest_magnitude(records.iter().map(|record| record.outcome));
     let group = clusters
         .iter()
         .map(|row| f64::from(row.group_a))
@@ -91,7 +100,8 @@ pub fn cluster_covariate_matrix_freedman_lane(
     )
     .map_err(design_error)?;
     let reduced_model_columns = columns.len();
-    let fit = freedman_lane::fit(&outcomes, columns, group, 0, &design)?;
+    let magnitudes = (column_magnitudes, outcome_magnitude);
+    let fit = freedman_lane::fit(&outcomes, columns, magnitudes, group, 0, &design)?;
     let observed = fit.observed;
     let group_a_cluster_count = clusters.iter().filter(|row| row.group_a).count();
     Ok(ClusterCovariatePermutationResult {

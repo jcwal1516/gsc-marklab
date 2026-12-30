@@ -6,6 +6,7 @@ use marklab_bayes::sha256_hex;
 use marklab_bayes::BackendContract;
 use marklab_bayes::FitState;
 
+use super::arbitrary_window_ipp::KernelCubeWorkArgs;
 use super::arbitrary_window_lgcp_fit::LgcpFieldArgs;
 use super::call_worker;
 use super::publish_json;
@@ -18,7 +19,7 @@ use super::replicated_arbitrary_window_multitype_lgcp::{
 };
 use super::worker_identity;
 use super::CliError;
-use super::PosteriorSamplingArgs;
+use super::NutsArgs;
 use marklab_bayes::backend_versions::PYMC_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::NullHypothesis;
@@ -39,12 +40,11 @@ pub(crate) struct Args {
     #[command(flatten)]
     pub(crate) kernel: InferredKernelPriorArgs,
     #[command(flatten)]
-    pub(crate) nuts: PosteriorSamplingArgs,
+    pub(crate) nuts: NutsArgs,
     #[command(flatten)]
     pub(crate) limits: MultitypeLgcpLimitArgs,
-    /// Ceiling on the sum of cubed node counts across patterns (1–1,000,000).
-    #[arg(long)]
-    pub(crate) maximum_kernel_cube_work: u64,
+    #[command(flatten)]
+    pub(crate) kernel_work: KernelCubeWorkArgs,
     /// Maximum NUTS tree depth (10–14).
     #[arg(long)]
     pub(crate) maximum_tree_depth: u32,
@@ -102,8 +102,8 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
     ]
     .into_iter()
     .all(|value| value.is_finite() && value > 0.0)
-        || args.maximum_kernel_cube_work == 0
-        || args.maximum_kernel_cube_work > 1_000_000
+        || args.kernel_work.maximum_kernel_cube_work == 0
+        || args.kernel_work.maximum_kernel_cube_work > 1_000_000
         || !(10..=14).contains(&args.maximum_tree_depth)
     {
         return Err(CliError::Input(
@@ -135,10 +135,10 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
                 .and_then(|work| total.checked_add(work))
         })
         .ok_or_else(|| CliError::Input("multitype kernel work overflows".into()))?;
-    if kernel_cube_work > args.maximum_kernel_cube_work {
+    if kernel_cube_work > args.kernel_work.maximum_kernel_cube_work {
         return Err(CliError::Input(format!(
             "multitype kernel cube work exceeds maximum: {kernel_cube_work} > {}",
-            args.maximum_kernel_cube_work
+            args.kernel_work.maximum_kernel_cube_work
         )));
     }
     let kernel_priors = KernelPriors {
@@ -147,7 +147,7 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         jitter: args.kernel.jitter,
     };
     let resources = KernelResources {
-        maximum_kernel_cube_work: args.maximum_kernel_cube_work,
+        maximum_kernel_cube_work: args.kernel_work.maximum_kernel_cube_work,
         kernel_cube_work,
         maximum_tree_depth: args.maximum_tree_depth,
         timeout_seconds: args.timeout_seconds,

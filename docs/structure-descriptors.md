@@ -72,7 +72,7 @@ Empty masks give neither statistic.
 - Slide full s×s boxes over foreground mass M. `Λ=E[M²]/E[M]²`
   (Allain and Cloitre 1991). Uniform gives 1, gaps increase it.
   [R reference](../tests/fixtures/lacunarity/compare_lacunaritycovariance.R) covered
-  four types × ten spots, tolerance 1e-12.
+  four types × ten spots. Tolerance 1e-12 for lacunarity, 1e-10 for dimension, intercept and R².
 
 ## Mutual information between two marks (`numerics mutual-information`)
 

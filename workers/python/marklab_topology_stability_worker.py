@@ -76,24 +76,20 @@ def euler_curve(mask, pixel_size, scales):
 
 def critical_radius(mask, pixel_size):
     """Longest edge of the Euclidean minimum spanning tree of the foreground pixels (Prim)."""
-    points = np.argwhere(mask)
-    if len(points) <= 1:
+    outside = np.argwhere(mask)
+    if len(outside) <= 1:
         return 0.0
-    visited = {0}
-    maximum_edge = 0.0
-    while len(visited) < len(points):
-        best = None
-        for left in visited:
-            for right in range(len(points)):
-                if right in visited:
-                    continue
-                distance = float(np.linalg.norm(points[left] - points[right])) * pixel_size
-                candidate = (distance, right)
-                if best is None or candidate < best:
-                    best = candidate
-        maximum_edge = max(maximum_edge, best[0])
-        visited.add(best[1])
-    return maximum_edge
+    added, outside = outside[0], outside[1:]
+    nearest = np.full(len(outside), np.iinfo(np.int64).max)
+    longest = 0
+    while len(outside):
+        nearest = np.minimum(nearest, ((outside - added) ** 2).sum(axis=1))
+        index = nearest.argmin()
+        longest = max(longest, nearest[index])
+        added = outside[index]
+        outside = np.delete(outside, index, axis=0)
+        nearest = np.delete(nearest, index)
+    return math.sqrt(longest) * pixel_size
 
 
 def relative_error(baseline, candidate):

@@ -1,5 +1,6 @@
 use super::cli_schema::RetrieveAnalogousRegionsArgs;
 use super::{embedding_spatial, publish_json, CliError};
+use crate::codecs::read_feature_rows;
 use marklab_bayes::sha256_hex;
 use marklab_prediction::{
     build_region_retrieval_index, retrieve_analogous_regions, QueryRegion, RegionRetrievalError,
@@ -54,7 +55,7 @@ pub(crate) fn prepare_inputs(
     let training_bytes = embedding_spatial::read(training)?;
     let query_bytes = embedding_spatial::read(query)?;
     let (training_rows, feature_names) = training_rows(&training_bytes)?;
-    let query_row = query_row(&query_bytes)?;
+    let query_row = query_row(&query_bytes, &feature_names)?;
     Ok(PreparedRegionRetrievalInputs {
         training_sha256: sha256_hex(&training_bytes),
         query_sha256: sha256_hex(&query_bytes),
@@ -63,77 +64,69 @@ pub(crate) fn prepare_inputs(
         query: query_row,
     })
 }
-fn training_rows(b: &[u8]) -> Result<(Vec<TrainingRegion>, Vec<String>), CliError> {
-    let mut r = csv::ReaderBuilder::new().from_reader(b);
-    let h = r.headers()?.clone();
-    if h.len() < 8
-        || h.iter().take(6).collect::<Vec<_>>()
-            != [
-                "region_id",
-                "patient_id",
-                "site_id",
-                "split",
-                "domain",
-                "provenance_sha256",
-            ]
-    {
-        return Err(CliError::Input("training retrieval headers differ".into()));
-    }
-    let names = h.iter().skip(6).map(str::to_owned).collect();
-    let mut rows = Vec::new();
-    for x in r.records() {
-        let x = x?;
-        rows.push(TrainingRegion {
-            region_id: x[0].into(),
-            patient_id: x[1].into(),
-            site_id: x[2].into(),
-            split: x[3].into(),
-            domain: x[4].into(),
-            provenance_sha256: x[5].into(),
-            embedding: (6..x.len())
-                .map(|i| {
-                    x[i].parse()
-                        .map_err(|_| CliError::Input("training embedding is invalid".into()))
-                })
-                .collect::<Result<_, _>>()?,
-        });
-    }
-    Ok((rows, names))
-}
-fn query_row(b: &[u8]) -> Result<QueryRegion, CliError> {
-    let mut r = csv::ReaderBuilder::new().from_reader(b);
-    let h = r.headers()?.clone();
-    if h.len() < 7
-        || h.iter().take(5).collect::<Vec<_>>()
-            != [
-                "region_id",
-                "patient_id",
-                "site_id",
-                "domain",
-                "provenance_sha256",
-            ]
-    {
-        return Err(CliError::Input("query retrieval headers differ".into()));
-    }
-    let rows = r.records().collect::<Result<Vec<_>, _>>()?;
-    if rows.len() != 1 {
-        return Err(CliError::Input("query must contain one row".into()));
-    }
-    let x = &rows[0];
-    Ok(QueryRegion {
-        region_id: x[0].into(),
-        patient_id: x[1].into(),
-        site_id: x[2].into(),
-        domain: x[3].into(),
-        provenance_sha256: x[4].into(),
-        embedding: (5..x.len())
-            .map(|i| {
-                x[i].parse()
-                    .map_err(|_| CliError::Input("query embedding is invalid".into()))
+
+fn training_rows(bytes: &[u8]) -> Result<(Vec<TrainingRegion>, Vec<String>), CliError> {
+    read_feature_rows(
+        bytes,
+        &[
+            "region_id",
+            "patient_id",
+            "site_id",
+            "split",
+            "domain",
+            "provenance_sha256",
+        ],
+        2,
+        "training retrieval headers differ",
+        "training embedding",
+        |row| {
+            Ok(TrainingRegion {
+                region_id: row.text(0),
+                patient_id: row.text(1),
+                site_id: row.text(2),
+                split: row.text(3),
+                domain: row.text(4),
+                provenance_sha256: row.text(5),
+                embedding: row.features()?,
             })
-            .collect::<Result<_, _>>()?,
-    })
+        },
+    )
 }
+
+fn query_row(bytes: &[u8], feature_names: &[String]) -> Result<QueryRegion, CliError> {
+    let (rows, query_names) = read_feature_rows(
+        bytes,
+        &[
+            "region_id",
+            "patient_id",
+            "site_id",
+            "domain",
+            "provenance_sha256",
+        ],
+        2,
+        "query retrieval headers differ",
+        "query embedding",
+        |row| {
+            Ok(QueryRegion {
+                region_id: row.text(0),
+                patient_id: row.text(1),
+                site_id: row.text(2),
+                domain: row.text(3),
+                provenance_sha256: row.text(4),
+                embedding: row.features()?,
+            })
+        },
+    )?;
+    if query_names != feature_names {
+        return Err(CliError::Input(
+            "query embedding columns must equal the training columns in order".into(),
+        ));
+    }
+    <[QueryRegion; 1]>::try_from(rows)
+        .map(|[row]| row)
+        .map_err(|_| CliError::Input("query must contain one row".into()))
+}
+
 fn map(e: RegionRetrievalError) -> CliError {
     CliError::Input(e.to_string())
 }

@@ -79,6 +79,80 @@ fn analyze_refuses_to_replace_an_existing_timings_file() {
 }
 
 #[test]
+fn output_directories_are_refused_before_inputs_are_read() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let out = dir.path().join("run");
+    fs::create_dir(&out).expect("output directory");
+    fs::write(out.join("keep.txt"), "keep").expect("earlier output");
+    let absent = dir.path().join("absent");
+    let absent = path(&absent);
+    let project = dir.path().join("project");
+    let simulation = "--r-max-um 1 --r-steps 1 --simulations 19 --seed 1 --alpha 0.05 \
+                      --memory-budget-mib 16 --max-csr-draws 1000";
+    let classical = format!("--cells {absent} --mask {absent} {simulation} --max-pair-visits 1000");
+    let nearest = format!(
+        "--cells {absent} --mask {absent} {simulation} --probe-grid-x 2 --probe-grid-y 2 \
+         --j-denominator-epsilon 0.01 --max-nearest-queries 1000"
+    );
+    let durable = format!("--project {}", path(&project));
+
+    for arguments in [
+        format!("analyze --cells {absent} --mask {absent} --config {absent}"),
+        format!(
+            "multimodal analyze --he-cells {absent} --ihc-cells {absent} --landmarks {absent} \
+             --config {absent} --case-id c --timepoint post --protein MSH6"
+        ),
+        format!("classical {classical}"),
+        format!("project classical {durable} {classical}"),
+        format!("nearest-space {nearest}"),
+        format!("project nearest-space {durable} {nearest}"),
+    ] {
+        marklab()
+            .args(arguments.split_whitespace())
+            .args(["--out", path(&out)])
+            .assert()
+            .failure()
+            .stderr(contains("refusing to overwrite non-empty output directory"));
+    }
+    assert!(!project.exists());
+}
+
+#[test]
+fn repeated_or_taken_output_files_are_refused_before_inputs_are_read() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let absent = dir.path().join("absent");
+    let absent = path(&absent);
+    let taken = dir.path().join("taken.json");
+    fs::write(&taken, "keep").expect("earlier output");
+    let fit = |model: &str, report: &str| {
+        let mut command = marklab();
+        command.current_dir(dir.path()).args(["classifier", "fit"]);
+        command.args(["--features", absent, "--labels", absent]);
+        command.args(["--config", absent, "--model", model, "--report", report]);
+        command
+    };
+
+    fit("model.json", "taken.json")
+        .assert()
+        .failure()
+        .stderr(contains("output already exists: taken.json"));
+    fit("model.json", "./model.json")
+        .assert()
+        .failure()
+        .stderr(contains("two outputs name the same file: ./model.json"));
+
+    let timings = dir.path().join("timings.json");
+    let absent = Path::new(absent);
+    analyze(absent, absent, absent, &dir.path().join("out"), "1")
+        .args(["--timings", path(&timings), "--trace-json", path(&timings)])
+        .assert()
+        .failure()
+        .stderr(contains("two outputs name the same file"));
+
+    assert_eq!(fs::read_dir(dir.path()).expect("directory").count(), 1);
+}
+
+#[test]
 fn simulate_refuses_to_replace_an_existing_cell_table() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let out = dir.path().join("random.csv");

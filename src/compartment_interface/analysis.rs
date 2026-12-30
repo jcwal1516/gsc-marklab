@@ -2,7 +2,7 @@ use marklab_project::ContentDigest;
 
 use marklab_numerics::summation::NeumaierSum;
 
-use crate::common::finite::canonical_zero;
+use crate::common::{finite::canonical_zero, level_code};
 
 use crate::{
     compartments::BinaryCompartmentPartition2D,
@@ -12,7 +12,7 @@ use crate::{
 
 use super::types::*;
 
-struct SummaryAccumulator {
+pub(crate) struct SummaryAccumulator {
     compartment_id: String,
     count: usize,
     minimum: f64,
@@ -21,7 +21,7 @@ struct SummaryAccumulator {
 }
 
 impl SummaryAccumulator {
-    fn new(compartment_id: &str) -> Self {
+    pub(crate) fn new(compartment_id: &str) -> Self {
         Self {
             compartment_id: compartment_id.into(),
             count: 0,
@@ -31,7 +31,7 @@ impl SummaryAccumulator {
         }
     }
 
-    fn push(&mut self, distance: f64) -> Result<(), CompartmentInterfaceError> {
+    pub(crate) fn push(&mut self, distance: f64) -> Result<(), CompartmentInterfaceError> {
         self.count = self
             .count
             .checked_add(1)
@@ -42,7 +42,7 @@ impl SummaryAccumulator {
         Ok(())
     }
 
-    fn finish(self) -> Result<CompartmentInterfaceSummary, CompartmentInterfaceError> {
+    pub(crate) fn finish(self) -> Result<CompartmentInterfaceSummary, CompartmentInterfaceError> {
         if self.count == 0 {
             return Err(CompartmentInterfaceError::EmptyCompartment {
                 compartment_id: self.compartment_id,
@@ -190,21 +190,11 @@ pub fn analyze_compartment_interface_profile(
 }
 
 fn resolve_level(levels: &[String], expected: &str) -> Result<u32, CompartmentInterfaceError> {
-    let mut matches = levels
-        .iter()
-        .enumerate()
-        .filter(|(_, level)| level.as_str() == expected);
-    let Some((index, _)) = matches.next() else {
-        return Err(CompartmentInterfaceError::UnresolvedCompartmentLevel {
+    level_code(levels, expected).ok_or_else(|| {
+        CompartmentInterfaceError::UnresolvedCompartmentLevel {
             compartment_id: expected.into(),
-        });
-    };
-    if matches.next().is_some() {
-        return Err(CompartmentInterfaceError::UnresolvedCompartmentLevel {
-            compartment_id: expected.into(),
-        });
-    }
-    u32::try_from(index).map_err(|_| CompartmentInterfaceError::SizeOverflow)
+        }
+    })
 }
 
 pub(crate) fn retained_bytes(

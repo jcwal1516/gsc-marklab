@@ -38,6 +38,7 @@ from marklab_worker_support.protocol import (
 BACKEND_VERSION = f"scipy-{versions.SCIPY}+pytensor-{versions.PYTENSOR}"
 NEWTON_STEPS = 32
 PREDICTIVE_DRAWS = 5_000
+PREDICTIVE_BLOCK_VALUES = 4_000_000
 
 
 def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
@@ -226,9 +227,14 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
     rng = np.random.default_rng(seed_for(config["seed"], "predictive"))
     log_rate_draws = rng.normal(mode, standard_deviation, size=PREDICTIVE_DRAWS)
     rates = np.exp(log_rate_draws)
-    replicated = rng.poisson(rates[:, None] * config["exposures"][None, :])
-    replicated_totals = replicated.sum(axis=1)
-    replicated_zeros = (replicated == 0).sum(axis=1)
+    replicated_totals = np.empty(PREDICTIVE_DRAWS, dtype=np.int64)
+    replicated_zeros = np.empty(PREDICTIVE_DRAWS, dtype=np.int64)
+    block = max(1, PREDICTIVE_BLOCK_VALUES // config["exposures"].size)
+    for start in range(0, PREDICTIVE_DRAWS, block):
+        rows = slice(start, start + block)
+        replicated = rng.poisson(rates[rows, None] * config["exposures"])
+        replicated_totals[rows] = replicated.sum(axis=1)
+        replicated_zeros[rows] = (replicated == 0).sum(axis=1)
     return {
         "format": "marklab.scipy_pytensor_poisson_laplace_worker_result",
         "version": 1,

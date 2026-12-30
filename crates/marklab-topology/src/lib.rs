@@ -7,7 +7,7 @@ use marklab_core::vocabulary::StatisticalUnit;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub const GUDHI_VERSION: &str = "3.13.0";
+pub use marklab_core::backend::versions::GUDHI_VERSION;
 
 mod connectivity;
 pub use connectivity::{
@@ -372,7 +372,7 @@ impl TopologyBackendContract {
         Self {
             name: "gudhi".into(),
             version: GUDHI_VERSION.into(),
-            python_version: "3.12".into(),
+            python_version: marklab_core::backend::versions::PYTHON_VERSION.into(),
             license: "MIT_with_GPLv3_CGAL_alpha_complex_dependency".into(),
             environment_lock_sha256,
             worker_sha256,

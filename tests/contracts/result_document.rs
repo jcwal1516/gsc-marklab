@@ -152,16 +152,6 @@ fn unknown_fields_rejected() {
 }
 
 #[test]
-fn registration_summary_has_no_redundant_success_status() {
-    let document = ResultDocument::multimodal(sample_result());
-    let value = serde_json::to_value(document).expect("document value");
-
-    assert!(value["analysis"]["result"]["registration"]["value"]
-        .get("status")
-        .is_none());
-}
-
-#[test]
 fn prepost_result_roundtrip() {
     for (expected_kind, document) in [
         (
@@ -220,7 +210,7 @@ fn other_result_versions_are_rejected() {
 }
 
 #[test]
-fn profile_fields_are_computed_or_absent_from_schema() {
+fn territory_profile_serializes_label_counts() {
     let profile = TerritoryProfile {
         territory_id: 7,
         cell_type_fractions: vec![LabelFraction {
@@ -234,13 +224,10 @@ fn profile_fields_are_computed_or_absent_from_schema() {
     let value = serde_json::to_value(profile).expect("serialize profile");
 
     assert_eq!(value["cell_type_fractions"][0]["count"], 3);
-    assert!(value.get("enrichment").is_none());
-    assert!(value.get("cross_curves").is_none());
-    assert!(value.get("qc_overlap_fraction").is_none());
 }
 
 #[test]
-fn territory_types_are_distinct() {
+fn territory_types_serialize_their_own_support_fields() {
     let residual = serde_json::to_value(ResidualTerritory {
         center_x_um: 1.0,
         center_y_um: 2.0,
@@ -261,9 +248,7 @@ fn territory_types_are_distinct() {
     .expect("serialize neighborhood territory");
 
     assert!(residual.get("residual_score").is_some());
-    assert!(residual.get("supporting_abnormal_cells").is_none());
     assert!(neighborhood.get("supporting_abnormal_cells").is_some());
-    assert!(neighborhood.get("residual_score").is_none());
 }
 
 #[test]

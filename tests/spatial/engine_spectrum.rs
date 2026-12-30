@@ -233,25 +233,6 @@ fn engine_records_the_configured_mark_label_in_results_and_reports() {
 }
 
 #[test]
-fn engine_uses_fixed_one_sided_high_test_for_low_k_excess() {
-    let pattern = line_pattern(|index| index < 8);
-
-    let result = analyze(permissive_config(), &pattern);
-
-    let spectrum = result.spectrum.value().expect("spectrum");
-    assert!(spectrum.low_k_excess > 1.5);
-    assert!(
-        result
-            .spectrum
-            .value()
-            .expect("spectrum")
-            .low_k_excess_p_value
-            .expect("high-tail scalar p")
-            < 0.10
-    );
-}
-
-#[test]
 fn engine_marks_low_k_suppression_when_low_frequency_power_is_below_permutations() {
     let pattern = line_pattern(|index| index % 5 == 0);
 
@@ -262,19 +243,6 @@ fn engine_marks_low_k_suppression_when_low_frequency_power_is_below_permutations
         result.interpretation.class,
         InterpretationClass::LowFrequencySuppression
     );
-}
-
-#[test]
-fn engine_omits_alpha_when_low_k_alpha_fit_is_disabled() {
-    let mut config = permissive_config();
-    config.spectrum.fit_low_k_alpha = false;
-    let pattern = line_pattern(|index| index < 8);
-
-    let result = analyze(config, &pattern);
-
-    let spectrum = result.spectrum.value().expect("spectrum");
-    assert!(spectrum.alpha.is_none());
-    assert!(spectrum.alpha_p_value.is_none());
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use crate::{
     classical::{
         sample_conditional_csr, ClassicalInferenceSummary, ClassicalNullDesign,
-        ClassicalSpatialError, ClassicalSpatialLimits, SpatialGeometryPlan2D,
+        ClassicalSpatialError, ClassicalSpatialLimits,
     },
     common::{
         finite::canonical_zero,
@@ -36,6 +36,7 @@ impl From<CsrError<ClassicalSpatialError>> for ClassicalSpatialError {
     }
 }
 
+/// `evaluate` receives distinct coordinates inside the window.
 pub(crate) fn conditional_csr_envelope<P, E>(
     window: &ObservationWindow2D,
     null: &ClassicalNullDesign,
@@ -43,35 +44,14 @@ pub(crate) fn conditional_csr_envelope<P, E>(
     seed_endpoint: SeedEndpoint,
     observed: CurveEvaluation<P>,
     mut evaluate: impl FnMut(&[f64], &[f64]) -> Result<CurveEvaluation<P>, E>,
-    attach_bounds: impl FnMut(&mut P, f64, f64),
-) -> Result<CsrResult<P>, CsrError<E>> {
-    conditional_csr_envelope_on_plans(
-        window,
-        null,
-        limits,
-        seed_endpoint,
-        observed,
-        |x, y, plan| {
-            drop(plan);
-            evaluate(x, y)
-        },
-        attach_bounds,
-    )
-}
-
-pub(crate) fn conditional_csr_envelope_on_plans<P, E>(
-    window: &ObservationWindow2D,
-    null: &ClassicalNullDesign,
-    limits: ClassicalSpatialLimits,
-    seed_endpoint: SeedEndpoint,
-    observed: CurveEvaluation<P>,
-    mut evaluate: impl FnMut(&[f64], &[f64], SpatialGeometryPlan2D) -> Result<CurveEvaluation<P>, E>,
     mut attach_bounds: impl FnMut(&mut P, f64, f64),
 ) -> Result<CsrResult<P>, CsrError<E>> {
     let CurveEvaluation {
         mut points,
         values,
         mut eligible,
+        // Random coordinates tie only through equal counts.
+        rounding: _,
     } = observed;
     let mut simulated = Vec::new();
     simulated
@@ -88,9 +68,7 @@ pub(crate) fn conditional_csr_envelope_on_plans<P, E>(
             limits.maximum_csr_draws,
         )
         .map_err(CsrError::Simulation)?;
-        let plan =
-            SpatialGeometryPlan2D::new(&x, &y, window, limits).map_err(CsrError::Simulation)?;
-        let evaluated = evaluate(&x, &y, plan).map_err(CsrError::Evaluation)?;
+        let evaluated = evaluate(&x, &y).map_err(CsrError::Evaluation)?;
         for (joint, current) in eligible.iter_mut().zip(&evaluated.eligible) {
             *joint &= *current;
         }

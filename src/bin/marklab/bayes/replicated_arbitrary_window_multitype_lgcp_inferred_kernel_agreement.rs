@@ -1,3 +1,4 @@
+use super::arbitrary_window_ipp::KernelCubeWorkArgs;
 use std::path::PathBuf;
 
 use marklab_bayes::protocol::replicated_arbitrary_window_multitype_lgcp_inferred_kernel_agreement::agreement;
@@ -12,7 +13,7 @@ use super::replicated_arbitrary_window_multitype_lgcp::{
 use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel::{
     self, Args as FitArgs, Output as FitOutput,
 };
-use super::{publish_json, CliError, PosteriorSamplingArgs};
+use super::{publish_json, CliError, NutsArgs};
 use crate::input_file::read_regular_file;
 
 const MAXIMUM_RESULT_BYTES: u64 = 16 * 1_048_576;
@@ -46,12 +47,11 @@ struct AgreementFitArgs {
     #[command(flatten)]
     kernel: InferredKernelPriorArgs,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    nuts: NutsArgs,
     #[command(flatten)]
     limits: MultitypeLgcpLimitArgs,
-    /// Upper bound on kernel cube work.
-    #[arg(long)]
-    maximum_kernel_cube_work: u64,
+    #[command(flatten)]
+    kernel_work: KernelCubeWorkArgs,
     /// Upper bound on tree depth.
     #[arg(long)]
     maximum_tree_depth: u32,
@@ -69,7 +69,7 @@ impl AgreementFitArgs {
             kernel: self.kernel,
             nuts: self.nuts,
             limits: self.limits,
-            maximum_kernel_cube_work: self.maximum_kernel_cube_work,
+            kernel_work: self.kernel_work,
             maximum_tree_depth: self.maximum_tree_depth,
             timeout_seconds: self.timeout_seconds,
             out: PathBuf::new(),

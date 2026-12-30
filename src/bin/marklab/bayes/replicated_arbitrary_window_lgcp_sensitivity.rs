@@ -1,3 +1,4 @@
+use super::arbitrary_window_ipp::{DrawNodeWorkArgs, TotalDrawNodeWorkArgs};
 use std::path::PathBuf;
 
 use marklab_bayes::cross_check::POSITIVE;
@@ -16,7 +17,7 @@ use super::replicated_arbitrary_window_lgcp_fit::{
     ReplicatedWindowPriorArgs,
 };
 use super::CliError;
-use super::PosteriorSamplingArgs;
+use super::NutsArgs;
 
 const LABEL: &str = "replicated LGCP";
 
@@ -29,12 +30,11 @@ pub(crate) struct Arguments {
     #[command(flatten)]
     field: LgcpFieldArgs,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    nuts: NutsArgs,
     #[command(flatten)]
     limits: ReplicatedLgcpLimitArgs,
-    /// Ceiling on chains × draws × maximum total nodes across scenarios (1–1,000,000,000).
-    #[arg(long)]
-    maximum_total_draw_node_work: u64,
+    #[command(flatten)]
+    total_work: TotalDrawNodeWorkArgs,
     /// Smallest standardized posterior change considered material.
     #[arg(long)]
     material_standardized_shift: f64,
@@ -49,17 +49,19 @@ pub(crate) struct Arguments {
 pub(super) fn run(arguments: Arguments) -> Result<(), CliError> {
     let material_standardized_shift = arguments.material_standardized_shift;
     if !POSITIVE.contains(&material_standardized_shift)
-        || !(1..=1_000_000_000).contains(&arguments.maximum_total_draw_node_work)
+        || !(1..=1_000_000_000).contains(&arguments.total_work.maximum_total_draw_node_work)
     {
         return Err(CliError::Input(
             "replicated LGCP sensitivity controls are invalid".into(),
         ));
     }
     let model = FitArguments {
-        maximum_draw_node_work: arguments
-            .nuts
-            .completed_draws()
-            .saturating_mul(arguments.limits.maximum_total_nodes as u64),
+        draw_work: DrawNodeWorkArgs {
+            maximum_draw_node_work: arguments
+                .nuts
+                .completed_draws()
+                .saturating_mul(arguments.limits.maximum_total_nodes as u64),
+        },
         inputs: arguments.inputs,
         priors: arguments.priors,
         field: arguments.field,
@@ -88,9 +90,9 @@ pub(super) fn run(arguments: Arguments) -> Result<(), CliError> {
     );
     let total_draw_node_work = total_work(
         LABEL,
-        model.maximum_draw_node_work,
+        model.draw_work.maximum_draw_node_work,
         scenarios.len(),
-        arguments.maximum_total_draw_node_work,
+        arguments.total_work.maximum_total_draw_node_work,
     )?;
     let fits = fit_scenarios(
         LABEL,

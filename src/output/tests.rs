@@ -2,9 +2,9 @@ use std::fs;
 
 use crate::{
     data::PatternMeta, io::report::render_analysis_report, prepost::compare_marked_prepost,
-    AnalysisConfig, AnalysisEngine, AnalysisSection, CurveComparisonAvailability, OutputWriter,
-    Pattern, ResultDocument, SpectrumConfoundingConclusion, SpectrumNullInferenceSummary,
-    SpectrumNullModel, SpectrumNullSensitivitySummary, SpectrumPoint, StatusFlag,
+    AnalysisConfig, AnalysisEngine, AnalysisSection, OutputWriter, Pattern, ResultDocument,
+    SpectrumConfoundingConclusion, SpectrumNullInferenceSummary, SpectrumNullModel,
+    SpectrumNullSensitivitySummary, SpectrumPoint, StatusFlag,
 };
 #[cfg(feature = "parquet")]
 use crate::{
@@ -390,7 +390,6 @@ fn output_writer_errors_when_parquet_curves_requested_without_parquet_feature() 
     config.validation.n_min = 4;
     config.validation.n_marked_min = 1;
     config.validation.n_unmarked_min = 1;
-    config.permutation.b = 3;
 
     let engine = AnalysisEngine::new(config.clone()).expect("engine");
     let result = engine
@@ -432,7 +431,7 @@ fn output_writer_respects_optional_artifact_flags() {
     assert!(!dir.path().join("spectra.parquet").exists());
     assert!(!dir.path().join("scale_energy.parquet").exists());
     assert!(!dir.path().join("mark_pair_covariance.parquet").exists());
-    assert!(!dir.path().join("territories.geojson").exists());
+    assert!(!dir.path().join("residual_territories.geojson").exists());
     assert!(!dir.path().join("figures").exists());
 }
 
@@ -508,10 +507,17 @@ fn territories_geojson_writes_polygon_features_with_required_properties() {
     assert!(!territories.is_empty());
 
     let dir = tempfile::tempdir().expect("temp dir");
-    OutputWriter::write(&ResultDocument::marked(result), dir.path(), &config.output)
-        .expect("write outputs");
+    let document = ResultDocument::marked(result);
+    config.output.write_geojson_territories = false;
+    let disabled = dir.path().join("disabled");
+    OutputWriter::write(&document, &disabled, &config.output).expect("write without territories");
+    assert!(!disabled.join("residual_territories.geojson").exists());
+
+    config.output.write_geojson_territories = true;
+    let dir = dir.path().join("enabled");
+    OutputWriter::write(&document, &dir, &config.output).expect("write outputs");
     let geojson: Value = serde_json::from_str(
-        &fs::read_to_string(dir.path().join("residual_territories.geojson")).expect("territories"),
+        &fs::read_to_string(dir.join("residual_territories.geojson")).expect("territories"),
     )
     .expect("geojson");
     let feature = &geojson["features"][0];
@@ -546,6 +552,82 @@ fn territories_geojson_writes_polygon_features_with_required_properties() {
             .expect("polygon ring")
             .len()
             >= 17
+    );
+}
+
+#[test]
+fn territory_overlay_places_circles_relative_to_the_territories() {
+    let mut config = AnalysisConfig::default();
+    config.validation.n_min = 4;
+    config.validation.n_marked_min = 1;
+    config.validation.n_unmarked_min = 1;
+    let mut result = AnalysisEngine::new(config)
+        .expect("engine")
+        .analyze_pattern(&pattern("case_001", "post", vec![1, 0, 1, 0]))
+        .expect("analysis");
+    // Slide coordinates start far from zero; the window here is 2,000 um wide.
+    result.window.analysis_effective_length_um = 2_000.0;
+    result.residual_territories = AnalysisSection::available(
+        [
+            (10_000.0, 12_000.0),
+            (11_000.0, 10_500.0),
+            (12_000.0, 10_000.0),
+        ]
+        .map(|(center_x_um, center_y_um)| crate::ResidualTerritory {
+            center_x_um,
+            center_y_um,
+            radius_um: 50.0,
+            analysis_scale_um: 50.0,
+            residual_score: 3.0,
+            supporting_marked_cells: 5,
+            component_id: None,
+        })
+        .to_vec(),
+    );
+
+    let svg = super::figures::render_territory_overlay_svg(&result);
+
+    // The plot area is x in [40, 300] and y from 124 (lowest) up to 30 (highest).
+    for center in [
+        r#"cx="40.00" cy="30.00""#,
+        r#"cx="170.00" cy="100.50""#,
+        r#"cx="300.00" cy="124.00""#,
+    ] {
+        assert!(svg.contains(center), "{center} missing from {svg}");
+    }
+}
+
+#[test]
+fn manifest_reports_a_group_written_without_its_first_file() {
+    let mut config = AnalysisConfig::default();
+    config.validation.n_min = 4;
+    config.validation.n_marked_min = 1;
+    config.validation.n_unmarked_min = 1;
+    config.output.write_parquet_curves = cfg!(feature = "parquet");
+    let mut result = AnalysisEngine::new(config.clone())
+        .expect("engine")
+        .analyze_pattern(&pattern("case_001", "post", vec![1, 0, 1, 0]))
+        .expect("analysis");
+    assert!(!result.scale_energy_curve.is_empty());
+    result.spectrum_curve.clear();
+    result.mark_pair_covariance_curve.clear();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let out = dir.path().join("run");
+
+    let manifest = OutputWriter::write(&ResultDocument::marked(result), &out, &config.output)
+        .expect("write outputs");
+
+    let written = |path: &str| crate::ArtifactStatus::Written {
+        path: out.join(path),
+    };
+    assert_eq!(
+        manifest.artifacts["figures"],
+        written("figures/scale_energy.svg")
+    );
+    #[cfg(feature = "parquet")]
+    assert_eq!(
+        manifest.artifacts["parquet_curves"],
+        written("scale_energy.parquet")
     );
 }
 
@@ -787,27 +869,4 @@ fn prepost_flags_nonmatching_case_or_protein_as_not_anatomically_comparable() {
     assert!(delta
         .interpretation_text
         .contains("not anatomically comparable"));
-}
-
-#[test]
-fn typed_curve_comparison_converts_to_one_valid_output_shape() {
-    let result = crate::comparison::result::CurveComparisonAnalysis::descriptive_margin(
-        "spectrum",
-        0.125,
-        Some(0.25),
-        Some(true),
-        "within the requested margin".into(),
-    )
-    .into_output();
-
-    assert_eq!(
-        result.method,
-        crate::CurveComparisonMethod::DescriptiveMargin
-    );
-    assert_eq!(result.availability, CurveComparisonAvailability::Available);
-    assert_eq!(result.statistic, Some(0.125));
-    assert_eq!(result.margin, Some(0.25));
-    assert_eq!(result.within_margin, Some(true));
-    assert_eq!(result.pooled_bin_p_value, None);
-    assert_eq!(result.unavailable_reason, None);
 }

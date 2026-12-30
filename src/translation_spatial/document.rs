@@ -21,7 +21,6 @@ impl StoredAnalysis for TranslationSpatialResult {
     const TEXTS: DocumentTexts = DocumentTexts {
         decoded: "translation spatial result",
         encoded: "translation result",
-        normalized: None,
         format_error: "translation result format differs",
         workflow_error: "translation workflow identity is invalid",
     };

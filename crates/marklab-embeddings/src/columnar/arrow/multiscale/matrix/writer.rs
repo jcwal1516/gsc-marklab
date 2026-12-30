@@ -1,18 +1,15 @@
 use crate::columnar::arrow::multiscale::writer::enforce_footer_bound;
-use std::{io::Write, sync::Arc};
+use std::io::Write;
 
 use crate::{PatchEmbeddingTable, RegionEmbeddingTable, SlideEmbeddingTable};
-use arrow::{
-    array::{ArrayRef, FixedSizeListBuilder, Float32Builder, StringBuilder},
-    datatypes::{DataType, Schema},
-    record_batch::RecordBatch,
-};
 
 use super::super::super::physical::{enforce_writer_budgets, write_record_batches};
 use super::profile::{schema, BUFFER_COUNT};
 use crate::columnar::arrow::profile::{ALIGNMENT, MAXIMUM_MESSAGE_BYTES, RECORD_BATCH_ROWS};
 use crate::columnar::{
-    multiscale::{matrix_decoded_bytes, validate_matrix_domain, MultiscaleMatrixTable},
+    multiscale::{
+        build_matrix_batch, matrix_decoded_bytes, validate_matrix_domain, MultiscaleMatrixTable,
+    },
     ColumnarError, ColumnarWriteSummary, EmbeddingColumnarBudgets,
 };
 
@@ -51,7 +48,7 @@ fn write_matrix_arrow(
     let schema = schema(table)?;
     let encoded =
         write_record_batches(output, &schema, row_count, budgets, |schema, start, end| {
-            build_batch(schema, table, start, end)
+            build_matrix_batch(schema, table, start, end, ColumnarError::ArrowWriter)
         })?;
     Ok(ColumnarWriteSummary::new(
         encoded.content_digest,
@@ -59,72 +56,6 @@ fn write_matrix_arrow(
         encoded.row_count,
         table.dimension(),
     ))
-}
-
-fn build_batch(
-    schema: &Schema,
-    table: &dyn MultiscaleMatrixTable,
-    start: usize,
-    end: usize,
-) -> Result<RecordBatch, ColumnarError> {
-    let rows = end.checked_sub(start).ok_or(ColumnarError::SizeOverflow)?;
-    let dimension = usize::try_from(table.dimension()).map_err(|_| ColumnarError::SizeOverflow)?;
-    let component_count = rows
-        .checked_mul(dimension)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let (id_bytes, status_bytes) =
-        (start..end).try_fold((0_usize, 0_usize), |(id_total, status_total), index| {
-            let row = table
-                .row(index)
-                .map_err(|_| ColumnarError::ArtifactBindingMismatch)?;
-            Ok::<_, ColumnarError>((
-                id_total
-                    .checked_add(row.id().len())
-                    .ok_or(ColumnarError::SizeOverflow)?,
-                status_total
-                    .checked_add(row.status().wire_name().len())
-                    .ok_or(ColumnarError::SizeOverflow)?,
-            ))
-        })?;
-    let mut ids = StringBuilder::with_capacity(rows, id_bytes);
-    let values = Float32Builder::with_capacity(component_count);
-    let list_field = match schema.field(1).data_type() {
-        DataType::FixedSizeList(field, observed)
-            if *observed
-                == i32::try_from(table.dimension()).map_err(|_| ColumnarError::SizeOverflow)? =>
-        {
-            Arc::clone(field)
-        }
-        _ => return Err(ColumnarError::ArrowWriter),
-    };
-    let mut embeddings = FixedSizeListBuilder::with_capacity(
-        values,
-        i32::try_from(table.dimension()).map_err(|_| ColumnarError::SizeOverflow)?,
-        rows,
-    )
-    .with_field(list_field);
-    let mut statuses = StringBuilder::with_capacity(rows, status_bytes);
-    for index in start..end {
-        let row = table
-            .row(index)
-            .map_err(|_| ColumnarError::ArtifactBindingMismatch)?;
-        ids.append_value(row.id());
-        if let Some(vector) = row.vector() {
-            embeddings.values().append_slice(vector);
-        } else {
-            for _ in 0..dimension {
-                embeddings.values().append_value(0.0);
-            }
-        }
-        embeddings.append(true);
-        statuses.append_value(row.status().wire_name());
-    }
-    let columns: Vec<ArrayRef> = vec![
-        Arc::new(ids.finish()),
-        Arc::new(embeddings.finish()),
-        Arc::new(statuses.finish()),
-    ];
-    RecordBatch::try_new(Arc::new(schema.clone()), columns).map_err(|_| ColumnarError::ArrowWriter)
 }
 
 #[derive(Clone, Copy)]

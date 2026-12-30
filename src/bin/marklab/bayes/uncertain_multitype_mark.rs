@@ -1,4 +1,4 @@
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 
 use marklab_bayes::{backend_versions, is_worker_timeout, sha256_hex};
 
@@ -22,21 +22,6 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
         return Err(CliError::Input(
             "timeout must be between 1 and 3600 seconds".into(),
         ));
-    }
-    match fs::symlink_metadata(&args.out) {
-        Ok(_) => {
-            return Err(CliError::Input(format!(
-                "output already exists: {}",
-                args.out.display()
-            )))
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(source) => {
-            return Err(CliError::Io {
-                path: args.out,
-                source,
-            })
-        }
     }
     let input = crate::input_file::read_regular_file(
         &args.input,

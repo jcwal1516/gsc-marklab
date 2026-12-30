@@ -47,6 +47,14 @@ class TopologyStabilityMathTest(unittest.TestCase):
                     result["maximum_observed_sensitivity"]["critical_radius_shift_um"],
                     2.0,
                 )
+                if len(candidates) == 1:
+                    # Filling the gap merges the two pixels, so their only finite component
+                    # interval [-1, 1] disappears: half its length in the bottleneck distance,
+                    # and a landscape of [1, 0, 0] at scales 0, 1 and 2 becomes zero.
+                    for row in result["results"]:
+                        self.assertEqual(
+                            (row["diagram_bottleneck"], row["landscape_l2"]), (1.0, 1.0)
+                        )
 
 
 if __name__ == "__main__":

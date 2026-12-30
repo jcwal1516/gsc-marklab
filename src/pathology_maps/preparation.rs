@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use crate::{
     common::{bounded_label, finite::coordinate_key, identifier_error},
     geom::{spatial_index::SpatialIndex2D, window::single_frame_registry},
+    spatial_config::valid_radius,
     CellId, CoordinateFrameId, ObservationWindow2D, ObservationWindowLimits, Result,
 };
 
@@ -116,11 +117,8 @@ fn validate_design(recipe: &Recipe) -> Result<()> {
     }
     if !increasing(&d.profile_edges_um, 2, 65)
         || !increasing(&d.neighborhood_radii_um, 1, 16)
-        || d.neighborhood_radii_um[0] <= 0.0
-        || !d.local_radius_um.is_finite()
-        || d.local_radius_um <= 0.0
-        || !(d.local_radius_um * d.local_radius_um).is_finite()
-        || d.neighborhood_radii_um.iter().any(|r| !(r * r).is_finite())
+        || !d.neighborhood_radii_um.iter().copied().all(valid_radius)
+        || !valid_radius(d.local_radius_um)
         || d.minimum_neighbors == 0
         || !(d.dominance_threshold > 0.5 && d.dominance_threshold <= 1.0)
         || d.permutations == 0

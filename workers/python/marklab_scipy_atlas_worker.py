@@ -96,6 +96,7 @@ def main():
                 "patient_count": len(between),
             }
         )
+    fold_fits = {}
     fold_records = []
     correct = 0
     brier_sum = 0.0
@@ -103,10 +104,9 @@ def main():
         training = [sample for sample in samples if sample["patient_id"] != patient]
         heldout = [sample for sample in samples if sample["patient_id"] == patient]
         fold_prototypes, _, fold_inverse = fit_atlas(training, domains, request["covariance_ridge"])
+        fold_fits[patient] = fold_prototypes, fold_inverse
         for sample in heldout:
-            squared = distances(
-                np.asarray(sample["features"]), domains, fold_prototypes, fold_inverse
-            )
+            squared = distances(np.asarray(sample["features"]), domains, *fold_fits[patient])
             probability = probabilities_from_distances(squared)
             prediction = domains[int(np.argmax(probability))]
             correct += prediction == sample["domain"]
@@ -135,12 +135,8 @@ def main():
         for index, sample in enumerate(samples):
             if index not in selected:
                 continue
-            training = [other for other in samples if other["patient_id"] != sample["patient_id"]]
-            fold_prototypes, _, fold_inverse = fit_atlas(
-                training, domains, request["covariance_ridge"]
-            )
             shifted = np.asarray(sample["features"]) + np.asarray(perturbation["feature_shift"])
-            squared = distances(shifted, domains, fold_prototypes, fold_inverse)
+            squared = distances(shifted, domains, *fold_fits[sample["patient_id"]])
             perturbation_correct += domains[int(np.argmin(squared))] == sample["domain"]
         perturbation_results.append(
             {

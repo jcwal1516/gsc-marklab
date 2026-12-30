@@ -161,7 +161,7 @@ fn graph_smoothness_is_bounded_then_replays_exact_direct_bytes() {
         &[&nodes, &edges],
         configuration,
     );
-    assert_eq!(identity["scheduler_output_limit_bytes"], 1024 * 1024);
+    assert_eq!(identity["scheduler_output_limit_bytes"], 128 * 1024 * 1024);
     let execution_policy = b"serial;complete-signal-rows-within-declared-strata;low-energy-inclusive-permutation-test;laplacian=combinatorial;normalization=signal;permutations=20;seed=1201;maximum_nodes=6;maximum_edges=5;maximum_dimension=2;maximum_component_edge_visits=210;memory_budget_mib=8";
     assert_eq!(
         identity["execution_policy_digest"],

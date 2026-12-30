@@ -20,7 +20,8 @@ limits. Use continuous, binary (`unitless`) or categorical (`categorical`, order
 channels with provenance and measurement status. Categorical data are retained but
 untested. Null denotes missing, distinct from zero. Inline slides require globally
 unique cell IDs, MultiPolygon window, coordinates and aligned observations.
-Default cell limit 200,000. Maximum 2 million cells and 100 million edge evaluations.
+Defaults are 100,000 cells per slide, 200,000 per study and 50 million edge evaluations.
+Maxima are 1 million, 2 million and 100 million.
 
 ### File-backed slides (version 2)
 
@@ -46,8 +47,9 @@ CLI and `execute_multiplex_study_file` resolve recipe-relative paths.
 For each selected marker build a radius graph on observed cells. Missingness changes
 that graph. `binary_symmetric` and `row_standardized` reject isolates.
 `binary_symmetric_including_isolates` keeps them with zero weight.
-Average slide Moran I and Geary C equally per patient. Missing slides block that
-marker. Shuffle patients for single-step Max-T across markers.
+Average slide Moran I and Geary C equally per patient. One slide with an unavailable
+selected marker blocks patient inference for every marker. Shuffle patients for
+single-step Max-T across markers.
 
 ## Python client
 

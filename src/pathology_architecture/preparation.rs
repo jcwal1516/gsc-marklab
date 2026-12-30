@@ -182,7 +182,7 @@ fn validate_recipe(recipe: &Recipe) -> Result<()> {
         }
     }
     let d = &recipe.design;
-    let positive = |value: f64| value.is_finite() && value > 0.0 && (value * value).is_finite();
+    let positive = crate::spatial_config::valid_radius;
     if !positive(d.closing_radius_um)
         || !(d.minimum_bulk_area_um2.is_finite() && d.minimum_bulk_area_um2 >= 0.0)
         || !positive(d.tissue_edge_tolerance_um)

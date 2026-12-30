@@ -312,9 +312,10 @@ fn canonical_order_is_independent_of_input_order() {
 #[test]
 fn invalid_layers_and_designs_are_rejected() {
     type Mutation = Box<dyn Fn(&mut Value)>;
-    let cases: Vec<(&str, Mutation)> = vec![
+    let cases: Vec<(&str, &str, Mutation)> = vec![
         (
             "overlapping regions",
+            "slide slide-1 architecture regions overlap",
             Box::new(|r| {
                 r["slides"][0]["architecture_regions"][1]["geometry"] =
                     polygon(700.0, 460.0, 850.0, 530.0)
@@ -322,26 +323,32 @@ fn invalid_layers_and_designs_are_rejected() {
         ),
         (
             "epithelium outside tissue",
+            "slide slide-1 epithelium extends outside the tissue window",
             Box::new(|r| r["slides"][0]["window"] = polygon(0.0, 0.0, 820.0, 1000.0)),
         ),
         (
             "lumen overlaps epithelium",
+            "slide slide-1 lumens overlaps epithelium",
             Box::new(|r| r["slides"][0]["lumens"] = polygon(440.0, 440.0, 560.0, 560.0)),
         ),
         (
             "undeclared class",
+            "region gland has an undeclared class",
             Box::new(|r| r["slides"][0]["architecture_regions"][0]["class"] = json!("cribriform")),
         ),
         (
             "duplicate region identity",
+            "invalid or duplicate architecture region identity",
             Box::new(|r| r["slides"][0]["architecture_regions"][1]["id"] = json!("gland")),
         ),
         (
             "bands narrower than twice the boundary uncertainty",
+            "bands narrower than twice it",
             Box::new(|r| r["slides"][0]["boundary_uncertainty_um"] = json!(60.0)),
         ),
         (
             "declared front without provenance",
+            "declares a front without top-level declared_front provenance",
             Box::new(|r| {
                 r.as_object_mut()
                     .unwrap()
@@ -352,24 +359,29 @@ fn invalid_layers_and_designs_are_rejected() {
         ),
         (
             "declared front outside tissue",
+            "declared front leaves the tissue window",
             Box::new(|r| {
                 r["slides"][0]["declared_front"]["coordinates"][0][0] = json!([-5.0, 295.0])
             }),
         ),
         (
             "reserved class name",
+            "invalid recipe identity, slide count or architecture classes",
             Box::new(|r| r["architecture"]["classes"][1] = json!("unclassified")),
         ),
         (
             "nonincreasing bands",
+            "contour sampling or distance bands",
             Box::new(|r| r["design"]["band_edges_um"] = json!([0.0, 0.0])),
         ),
         (
             "nucleus minor axis above major axis",
+            "an invalid nucleus",
             Box::new(|r| r["slides"][0]["cells"][0]["nucleus"]["minor_axis_um"] = json!(7.0)),
         ),
         (
             "cells without provenance",
+            "slides declare cells without top-level cells provenance",
             Box::new(|r| {
                 r.as_object_mut()
                     .unwrap()
@@ -381,6 +393,7 @@ fn invalid_layers_and_designs_are_rejected() {
         ),
         (
             "budding without a cells layer",
+            "a declared cells layer",
             Box::new(|r| {
                 r.as_object_mut()
                     .unwrap()
@@ -392,6 +405,7 @@ fn invalid_layers_and_designs_are_rejected() {
         ),
         (
             "duplicate cell location",
+            "invalid or duplicate cell",
             Box::new(|r| {
                 r["slides"][0]["cells"][1]["x_um"] = json!(690.0);
                 r["slides"][0]["cells"][1]["y_um"] = json!(500.0);
@@ -399,10 +413,12 @@ fn invalid_layers_and_designs_are_rejected() {
         ),
         (
             "nonpositive spot diameter",
+            "invalid or duplicate spot or spot diameter",
             Box::new(|r| r["slides"][0]["spots"][0]["diameter_um"] = json!(0.0)),
         ),
         (
             "spots without provenance",
+            "slides declare spots without top-level spots provenance",
             Box::new(|r| {
                 r.as_object_mut()
                     .unwrap()
@@ -413,27 +429,30 @@ fn invalid_layers_and_designs_are_rejected() {
         ),
         (
             "raster pixel limit",
+            "branching raster pixel resource limit exceeded",
             Box::new(|r| r["limits"] = json!({"maximum_raster_pixels": 100})),
         ),
         (
             "geometry work limit",
+            "layer containment resource limit exceeded",
             Box::new(|r| r["limits"] = json!({"maximum_geometry_work": 10})),
         ),
         (
             "memory budget above the host ceiling",
+            "exceeds this host's ceiling",
             Box::new(|r| r["limits"] = json!({"memory_budget_bytes": 1_u64 << 50})),
         ),
     ];
-    for (name, mutate) in cases {
+    for (name, reason, mutate) in cases {
         let mut input = recipe();
         mutate(&mut input);
-        assert!(
-            marklab::pathology::analyze_pathology_architecture(
-                &serde_json::to_vec(&input).unwrap()
-            )
-            .is_err(),
-            "{name} was accepted"
-        );
+        let error = marklab::pathology::analyze_pathology_architecture(
+            &serde_json::to_vec(&input).unwrap(),
+        )
+        .map(drop)
+        .expect_err(name)
+        .to_string();
+        assert!(error.contains(reason), "{name}: {error}");
     }
 }
 

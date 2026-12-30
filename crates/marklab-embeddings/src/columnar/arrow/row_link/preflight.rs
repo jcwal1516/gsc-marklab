@@ -10,18 +10,19 @@ use super::{
     super::{
         super::super::{ArrowIpcFailure, ColumnarError, EmbeddingColumnarBudgets},
         physical::{
-            decode_footer, decode_record_batch_message, read_footer, read_record_batch_block,
-            validate_schema_message, BufferLength,
+            align, decode_footer, decode_record_batch_message, nonnegative_i64, read_footer,
+            traverse_record_batches, validate_schema_message, BufferLength,
         },
         profile::{
-            align, arrow_failure, enforce_decoded_budget, enforce_retained_budget,
-            nonnegative_usize, validate_all_valid_bitmap, validity_bytes, ALIGNMENT, EOS_BYTES,
-            MAXIMUM_MESSAGE_BYTES, RECORD_BATCH_ROWS,
+            arrow_failure, enforce_decoded_budget, enforce_retained_budget, validity_bytes,
+            ALIGNMENT, EOS_BYTES, MAXIMUM_MESSAGE_BYTES, RECORD_BATCH_ROWS,
         },
     },
     profile::{row_link_schema, validate_flatbuffer_schema},
 };
-use crate::columnar::arrow::columns::{validate_optional_bitmap, validate_u64, BitmapPadding};
+use crate::columnar::arrow::columns::{
+    validate_all_valid, validate_optional_bitmap, validate_u64, BitmapPadding,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CellEmbeddingRowLinkArrowPreflight {
@@ -133,70 +134,31 @@ pub(super) fn preflight_cell_embedding_row_link_arrow_reader<R: Read + Seek + ?S
     if batches.len() != row_link.entries().len().div_ceil(RECORD_BATCH_ROWS) {
         return Err(arrow_failure(ArrowIpcFailure::InvalidRowCount));
     }
-    let footer_retained = footer_length
-        .checked_mul(2)
-        .and_then(|value| value.checked_add(MAXIMUM_MESSAGE_BYTES))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let mut retained_required = footer_retained;
-    let mut next_offset = schema_end;
-    let mut aggregate_rows = 0_usize;
-    let mut decoded_bytes = 0_u64;
-    let mut maximum_batch_decoded_bytes = 0_u64;
-    for (batch_index, block) in batches.iter().enumerate() {
-        let physical = read_record_batch_block(
-            reader,
-            file_len,
-            footer_start,
-            footer_length,
-            next_offset,
-            block.offset(),
-            block.metaDataLength(),
-            block.bodyLength(),
-            budgets,
-        )?;
-        retained_required = retained_required.max(physical.retained_preflight_bytes);
-        let (message_bytes, body_bytes) = physical.message_and_body();
-        let start = batch_index
-            .checked_mul(RECORD_BATCH_ROWS)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        let rows = row_link
-            .entries()
-            .len()
-            .checked_sub(start)
-            .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidRowCount))?
-            .min(RECORD_BATCH_ROWS);
-        let decoded_before = decoded_bytes;
-        validate_record_batch(
-            message_bytes,
-            body_bytes,
-            block.bodyLength(),
-            row_link,
-            start,
-            rows,
-            &mut decoded_bytes,
-        )?;
-        maximum_batch_decoded_bytes = maximum_batch_decoded_bytes.max(
-            decoded_bytes
-                .checked_sub(decoded_before)
-                .ok_or(ColumnarError::SizeOverflow)?,
-        );
-        aggregate_rows = aggregate_rows
-            .checked_add(rows)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        next_offset = physical.end;
-    }
-    if next_offset != data_end || aggregate_rows != row_link.entries().len() {
+    let traversal = traverse_record_batches(
+        reader,
+        file_len,
+        footer_start,
+        footer_length,
+        schema_end,
+        batches.iter(),
+        row_link.entries().len(),
+        budgets,
+        |message, body, declared_body_length, start, rows| {
+            validate_record_batch(message, body, declared_body_length, row_link, start, rows)
+        },
+    )?;
+    if traversal.end_offset != data_end || traversal.row_count != row_link.entries().len() {
         return Err(arrow_failure(ArrowIpcFailure::InvalidRowCount));
     }
-    enforce_decoded_budget(decoded_bytes, budgets)?;
+    enforce_decoded_budget(traversal.decoded_bytes, budgets)?;
     Ok(CellEmbeddingRowLinkArrowPreflight {
-        row_count: u64::try_from(aggregate_rows).map_err(|_| ColumnarError::SizeOverflow)?,
+        row_count: u64::try_from(traversal.row_count).map_err(|_| ColumnarError::SizeOverflow)?,
         record_batch_count: u32::try_from(batches.len())
             .map_err(|_| ColumnarError::SizeOverflow)?,
         encoded_byte_len,
         content_digest,
-        retained_preflight_bytes: retained_required,
-        maximum_batch_decoded_bytes: usize::try_from(maximum_batch_decoded_bytes)
+        retained_preflight_bytes: traversal.retained_preflight_bytes,
+        maximum_batch_decoded_bytes: usize::try_from(traversal.maximum_batch_decoded_bytes)
             .map_err(|_| ColumnarError::SizeOverflow)?,
     })
 }
@@ -208,8 +170,7 @@ fn validate_record_batch(
     row_link: &CellEmbeddingRowLink,
     start: usize,
     rows: usize,
-    aggregate_decoded_bytes: &mut u64,
-) -> Result<(), ColumnarError> {
+) -> Result<u64, ColumnarError> {
     let batch = decode_record_batch_message(message_bytes, body_bytes, declared_body_length)?;
     if batch.compression().is_some()
         || batch
@@ -218,7 +179,7 @@ fn validate_record_batch(
     {
         return Err(arrow_failure(ArrowIpcFailure::InvalidMessage));
     }
-    if nonnegative_usize(batch.length(), ArrowIpcFailure::InvalidRowCount)? != rows
+    if nonnegative_i64(batch.length(), ArrowIpcFailure::InvalidRowCount)? != rows
         || rows == 0
         || rows > RECORD_BATCH_ROWS
     {
@@ -240,9 +201,8 @@ fn validate_record_batch(
         .filter(|entry| entry.source_embedding_row().is_none())
         .count();
     for (node, null_count) in nodes.iter().zip([0_usize, 0, missing]) {
-        if nonnegative_usize(node.length(), ArrowIpcFailure::InvalidFieldNodes)? != rows
-            || nonnegative_usize(node.null_count(), ArrowIpcFailure::InvalidFieldNodes)?
-                != null_count
+        if nonnegative_i64(node.length(), ArrowIpcFailure::InvalidFieldNodes)? != rows
+            || nonnegative_i64(node.null_count(), ArrowIpcFailure::InvalidFieldNodes)? != null_count
         {
             return Err(arrow_failure(ArrowIpcFailure::InvalidFieldNodes));
         }
@@ -279,8 +239,8 @@ fn validate_record_batch(
     let mut next_offset = 0_usize;
     let mut decoded_bytes = 0_u64;
     for (index, (buffer, exact_length)) in buffers.iter().zip(exact_lengths).enumerate() {
-        let offset = nonnegative_usize(buffer.offset(), ArrowIpcFailure::InvalidBuffers)?;
-        let length = nonnegative_usize(buffer.length(), ArrowIpcFailure::InvalidBuffers)?;
+        let offset = nonnegative_i64(buffer.offset(), ArrowIpcFailure::InvalidBuffers)?;
+        let length = nonnegative_i64(buffer.length(), ArrowIpcFailure::InvalidBuffers)?;
         if offset != align(next_offset)? || offset % ALIGNMENT != 0 || !exact_length.accepts(length)
         {
             return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
@@ -307,7 +267,7 @@ fn validate_record_batch(
         let bitmap = body_bytes
             .get(ranges[index].0..ranges[index].1)
             .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidBuffers))?;
-        validate_all_valid_bitmap(bitmap, rows)?;
+        validate_all_valid(bitmap)?;
     }
     let nullable_bitmap = body_bytes
         .get(ranges[5].0..ranges[5].1)
@@ -319,10 +279,7 @@ fn validate_record_batch(
         BitmapPadding::Clear,
     )?;
     validate_values(body_bytes, ranges, row_link, start, rows)?;
-    *aggregate_decoded_bytes = aggregate_decoded_bytes
-        .checked_add(decoded_bytes)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    Ok(())
+    Ok(decoded_bytes)
 }
 
 fn validate_values(

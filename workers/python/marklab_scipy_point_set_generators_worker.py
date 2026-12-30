@@ -35,10 +35,8 @@ SCORE_MATCHING_DRAWS = 2048
 MAXIMUM_GENERATED_POINTS = 16
 
 
-def logit(values: np.ndarray, epsilon: float) -> np.ndarray:
-    """Logit of ``values`` clipped to ``[epsilon, 1 - epsilon]``."""
-    clipped = np.clip(values, epsilon, 1.0 - epsilon)
-    return np.log(clipped) - np.log1p(-clipped)
+def logit(values: np.ndarray) -> np.ndarray:
+    return np.log(values) - np.log1p(-values)
 
 
 class Flow:
@@ -70,10 +68,11 @@ class Flow:
         self.count_mean = float(np.mean(counts))
 
     def normalized(self, points: np.ndarray) -> np.ndarray:
-        return (points - self.origin) / self.extent
+        """Unit-square coordinates clipped to ``[epsilon, 1 - epsilon]``."""
+        return np.clip((points - self.origin) / self.extent, self.epsilon, 1.0 - self.epsilon)
 
     def transform(self, points: np.ndarray) -> np.ndarray:
-        return logit(self.normalized(points), self.epsilon)
+        return logit(self.normalized(points))
 
     def mean(self, context: Any) -> np.ndarray:
         return np.concatenate([[1.0], context]) @ self.coefficients
@@ -88,14 +87,12 @@ class Flow:
         if point_order is not None:
             points = points[point_order]
         normalized = self.normalized(points)
-        transformed = logit(normalized, self.epsilon)
+        transformed = logit(normalized)
         mean = self.mean(context)
         coordinate_log_density = -0.5 * np.sum(
             np.log(2.0 * math.pi * self.variances) + (transformed - mean) ** 2 / self.variances
         )
-        jacobian = -np.sum(
-            np.log(np.clip(normalized * (1.0 - normalized) * self.extent, 1e-300, None))
-        )
+        jacobian = -np.sum(np.log(normalized * (1.0 - normalized) * self.extent))
         count_log_probability = self.count_log_probability(len(points))
         return float(count_log_probability + coordinate_log_density + jacobian)
 

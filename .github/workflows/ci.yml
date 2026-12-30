@@ -146,6 +146,13 @@ jobs:
         with:
           toolchain: 1.99.0
       - run: cargo check --locked --workspace --all-targets ${{ matrix.args }}
+      - name: Tests that exist only without wsi and parquet
+        if: matrix.name == 'cli-without-defaults'
+        run: >-
+          cargo test --locked --package marklab ${{ matrix.args }} --lib --test contracts --test multimodal --
+          slide_commands_are_absent_without_wsi_feature
+          output_writer_errors_when_parquet_curves_requested_without_parquet_feature
+          multimodal_analyze_rejects_parquet_outputs_before_writing_partial_outputs
 
   dependency-policy:
     runs-on: ubuntu-latest
@@ -204,6 +211,7 @@ jobs:
         with:
           toolchain: 1.99.0
       - run: cargo test --locked --package marklab --no-default-features --features dhat-heap --lib dhat_ -- --test-threads=1
+      - run: cargo test --locked --package marklab --no-default-features --features csv,parquet,dhat-heap --test cellvit_embedding_heap --test patch_embedding_heap
 
   synthetic-smoke:
     runs-on: ubuntu-latest

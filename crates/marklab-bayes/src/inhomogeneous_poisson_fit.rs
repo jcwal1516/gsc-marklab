@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ClaimStatus;
 use crate::{
-    inhomogeneous_poisson::validate_and_canonicalize,
+    inhomogeneous_poisson::{cell_index, validate_and_canonicalize},
     model::{
         pymc_contract, BackendContract, DiagnosticPolicy, MODEL_FORMAT, MODEL_VERSION,
         WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION,
@@ -154,10 +154,9 @@ impl InhomogeneousPoissonFitWorkerRequest {
         let cell_area_um2 = cell_width_um * cell_height_um;
         let mut observed_cell_counts = vec![0_u64; node_count];
         for event in &validated.events {
-            let ix = ((event.x_um - validated.window.xmin_um) / cell_width_um).floor() as usize;
-            let iy = ((event.y_um - validated.window.ymin_um) / cell_height_um).floor() as usize;
-            let index = iy * validated.grid_x as usize + ix;
-            observed_cell_counts[index] += 1;
+            let grid = [validated.grid_x, validated.grid_y];
+            let cell = cell_index(&validated.window, grid, [event.x_um, event.y_um]);
+            observed_cell_counts[cell] += 1;
         }
         let maximum_total_iterations = 400_000;
         let iterations = sampling.total_iterations();

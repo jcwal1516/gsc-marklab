@@ -362,12 +362,6 @@ fn binary_nucleus_area_contrast_rejects_missing_invalid_and_length_drift() {
             } if actual == observed
         ));
     }
-
-    let _typed_length = DeclaredBinaryGroupNucleusAreaContrastError::NucleusAreaLengthMismatch {
-        expected: 4,
-        observed: 3,
-    };
-    let _typed_overflow = DeclaredBinaryGroupNucleusAreaContrastError::SizeOverflow;
 }
 
 #[test]

@@ -31,7 +31,8 @@ pub(crate) enum NumericsCommand {
     #[command(mut_args(input_help("Strict oriented-cell, window and field-grid specification")))]
     NematicOrientation(RequestFiles),
     /// Measure distance-dependent enrichment for ordered pairs of cell classes.
-    CategoricalCoOccurrence(super::co_occurrence::Arguments),
+    #[command(mut_args(input_help("Strict categorical co-occurrence JSON request")))]
+    CategoricalCoOccurrence(RequestFiles),
     /// Compare categorical edge counts with a fixed-count label null.
     #[command(mut_args(input_help("Strict categorical enrichment JSON request")))]
     CategoricalEnrichment(RequestFiles),
@@ -75,7 +76,10 @@ pub(crate) fn run_cli(command: NumericsCommand) -> Result<(), CliError> {
             "nematic input must be a regular file within 16 MiB",
             marklab::structure::nematic_orientation_from_json,
         ),
-        NumericsCommand::CategoricalCoOccurrence(args) => super::co_occurrence::run(args),
+        NumericsCommand::CategoricalCoOccurrence(files) => files.run(
+            "categorical co-occurrence input must be a regular file within 16 MiB",
+            marklab::marks::categorical_cooccurrence_from_json,
+        ),
         NumericsCommand::CategoricalEnrichment(files) => files.run(
             "categorical enrichment input must be a regular file within 16 MiB",
             marklab::marks::categorical_enrichment_from_json,

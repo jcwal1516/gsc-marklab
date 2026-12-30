@@ -6,6 +6,7 @@ use crate::{
     common::finite::canonical_zero,
     mark_pair_plan::PairPlanLimits,
     marks::{DeclaredScalarPatternInput, ScalarMarkId},
+    spatial_config::valid_radius,
     ObservationWindow2D,
 };
 
@@ -38,7 +39,7 @@ impl CategoricalNeighborhoodMixingConfig {
         radius_um: f64,
         limits: CategoricalNeighborhoodMixingLimits,
     ) -> Result<Self, CategoricalNeighborhoodMixingError> {
-        if !radius_um.is_finite() || radius_um <= 0.0 || !(radius_um * radius_um).is_finite() {
+        if !valid_radius(radius_um) {
             return Err(CategoricalNeighborhoodMixingError::InvalidConfig);
         }
         Ok(Self { radius_um, limits })

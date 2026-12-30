@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
 //! Identity types for Marklab analysis bundles, deterministic simulation-seed derivation,
-//! and the [`backend`] contracts that bind Python worker results to their environment.
+//! rounding bounds for tail counts, and the [`backend`] contracts that bind Python worker
+//! results to their environment.
 
 pub mod backend;
 
 mod coordinate_identity;
+mod enclosure;
 mod identity;
 pub mod vocabulary;
 
@@ -12,6 +14,7 @@ pub use coordinate_identity::{
     CoordinateFrameId, CoordinateIdentityError, CoordinateIdentityKind, TransformId, UncertaintyId,
 };
 
+pub use enclosure::Enclosure;
 pub use identity::{
     is_valid_identifier, BlockId, CellId, CoreId, HierarchyId, HierarchyKind, IdentityError,
     PatchId, PatientId, RegionId, SectionId, SiteId, SlideId, SpecimenId, TimepointId,

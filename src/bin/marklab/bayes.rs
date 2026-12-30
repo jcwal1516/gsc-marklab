@@ -19,23 +19,22 @@ mod arbitrary_window_lgcp_sbc;
 mod arbitrary_window_lgcp_sensitivity;
 pub(super) use arbitrary_window_ipp::{
     execute as execute_arbitrary_window_ipp, prepare as prepare_arbitrary_window_ipp,
-    ArbitraryWindowInputArgs, ArbitraryWindowLimitArgs, ArbitraryWindowMembershipInputArgs,
-    ArbitraryWindowPriorArgs,
+    ArbitraryWindowInputArgs, ArbitraryWindowIppLikelihoodArgs, ArbitraryWindowLimitArgs,
 };
 pub(super) use arbitrary_window_ipp_fit::{
     execute as execute_arbitrary_window_ipp_fit, prepare as prepare_arbitrary_window_ipp_fit,
-    ArbitraryWindowIppFitResult, Parameters as ArbitraryWindowIppFitParameters,
+    ArbitraryWindowIppFitResult, FitArguments as ArbitraryWindowIppFitArgs,
 };
 pub(super) use arbitrary_window_lgcp_fit::{
     execute as execute_arbitrary_window_lgcp_fit, prepare as prepare_arbitrary_window_lgcp_fit,
     Arguments as ArbitraryWindowLgcpFitArgs, FitResult as ArbitraryWindowLgcpFitResult,
-    LgcpFieldArgs, LgcpPredictionArgs,
 };
 
 pub(crate) use arbitrary_window_ipp_spatial_ppc::{
     execute as execute_arbitrary_window_ipp_spatial_ppc,
     prepare as prepare_arbitrary_window_ipp_spatial_ppc,
-    validate as validate_arbitrary_window_ipp_spatial_ppc, SpatialPpcParameters, SpatialPpcResult,
+    validate as validate_arbitrary_window_ipp_spatial_ppc,
+    Arguments as ArbitraryWindowIppSpatialPpcArgs, SpatialPpcResult,
 };
 mod berman_turner;
 mod conditional_multitype_mark;
@@ -145,7 +144,7 @@ mod unbalanced_fused_gromov;
 pub(super) use replicated_arbitrary_window_lgcp_inferred_kernel::{
     execute as execute_replicated_arbitrary_window_lgcp_inferred_kernel,
     prepare as prepare_replicated_arbitrary_window_lgcp_inferred_kernel,
-    Arguments as ReplicatedArbitraryWindowLgcpInferredKernelArgs, InferredKernelPriorArgs,
+    Arguments as ReplicatedArbitraryWindowLgcpInferredKernelArgs,
     ResultDocument as ReplicatedArbitraryWindowLgcpInferredKernelResult,
 };
 pub(crate) mod correlated_replicated_arbitrary_window_multitype_lgcp;
@@ -169,8 +168,7 @@ mod replicated_arbitrary_window_multitype_lgcp_sensitivity;
 pub(super) use replicated_arbitrary_window_lgcp_fit::{
     execute as execute_replicated_arbitrary_window_lgcp_fit,
     prepare as prepare_replicated_arbitrary_window_lgcp_fit,
-    Arguments as ReplicatedArbitraryWindowLgcpFitArgs, ReplicatedLgcpInputArgs,
-    ReplicatedLgcpLimitArgs, ReplicatedWindowPriorArgs,
+    Arguments as ReplicatedArbitraryWindowLgcpFitArgs,
     ResultDocument as ReplicatedArbitraryWindowLgcpFitResult,
 };
 pub(super) use replicated_arbitrary_window_multitype_lgcp::{
@@ -209,70 +207,26 @@ mod cli_schema;
 
 /// No-U-Turn sampler settings shared by the MCMC commands.
 #[derive(Clone, Debug, Args)]
-pub(super) struct NutsArgs {
+pub(crate) struct NutsArgs {
     /// Number of independent Markov chains.
     #[arg(long)]
-    pub(super) chains: u32,
+    pub(crate) chains: u32,
     /// Warm-up iterations per chain, used for step-size and mass-matrix adaptation and then
     /// discarded.
     #[arg(long)]
-    pub(super) tune: u32,
+    pub(crate) tune: u32,
     /// Posterior draws kept per chain.
     #[arg(long)]
-    pub(super) draws: u32,
+    pub(crate) draws: u32,
     /// Target acceptance probability for step-size adaptation, between 0 and 1.
     #[arg(long)]
-    pub(super) target_accept: f64,
-    /// Seed for the sampler's random number generator.
-    #[arg(long)]
-    pub(super) seed: u64,
-}
-
-impl NutsArgs {
-    pub(super) fn spec(self) -> NutsSamplingSpec {
-        NutsSamplingSpec {
-            chains: self.chains,
-            tune_per_chain: self.tune,
-            draws_per_chain: self.draws,
-            target_accept: self.target_accept,
-            seed: self.seed,
-        }
-    }
-}
-
-// These posterior sampling flags need different help text from NutsArgs.
-#[derive(Clone, Debug, clap::Args)]
-pub(crate) struct PosteriorSamplingArgs {
-    /// Number of independent posterior sampling chains.
-    #[arg(long)]
-    pub(crate) chains: u32,
-    /// Warmup iterations per posterior sampling chain.
-    #[arg(long)]
-    pub(crate) tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    pub(crate) draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
     pub(crate) target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
+    /// Seed for the sampler's random number generator.
     #[arg(long)]
     pub(crate) seed: u64,
 }
 
-impl From<NutsArgs> for PosteriorSamplingArgs {
-    fn from(nuts: NutsArgs) -> Self {
-        Self {
-            chains: nuts.chains,
-            tune: nuts.tune,
-            draws: nuts.draws,
-            target_accept: nuts.target_accept,
-            seed: nuts.seed,
-        }
-    }
-}
-
-impl PosteriorSamplingArgs {
+impl NutsArgs {
     pub(crate) fn completed_draws(&self) -> u64 {
         u64::from(self.chains) * u64::from(self.draws)
     }
@@ -440,10 +394,11 @@ fn input_error(
 
 pub(crate) use cli_schema::{
     execute, BayesCommand, BetaBinomialArgs, BetaBinomialGenderArgs, BetaBinomialGroupArgs,
-    BetaBinomialSlideArgs, DirichletGroupArgs, GriddedLgcpModelArgs, HierarchicalNormalModelArgs,
-    HurdleBetaBinomialArgs, NonproportionalOrdinalArgs, OrdinalGroupArgs, OrdinalHeldoutArgs,
-    OrdinalSiteArgs, ProjectedEmbeddingVariogramsArgs, SmcAbcGrowthFrontArgs, StudentTArgs,
-    TestCellPatchComplementarityArgs,
+    BetaBinomialSlideArgs, DirichletGroupArgs, FgwArgs, Fit, GriddedLgcpModelArgs,
+    HurdleBetaBinomialArgs, NonproportionalOrdinalArgs, NormalMeanArgs, NormalObservations,
+    OrdinalGroupArgs, OrdinalHeldoutArgs, OrdinalSiteArgs, ProjectedEmbeddingVariogramsArgs,
+    RetrieveAnalogousRegionsArgs, SmcAbcGrowthFrontArgs, SpatialVaryingCoefficientArgs,
+    StudentTArgs, TestCellPatchComplementarityArgs,
 };
 
 #[cfg(test)]

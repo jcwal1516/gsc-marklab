@@ -1,14 +1,14 @@
 use crate::workflow_codec::{invalid, invalid_owned};
-use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
+use crate::workflow_node::{
+    adapter_identity, declared_window_artifacts, verify_inputs, NodeAnalysis, NodeKind, TypedNode,
+};
 use std::io;
 
 use marklab_project::{ArtifactRef, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
-use crate::observation_window_artifact::frame_bound_window_artifact as window_artifact;
 use crate::{
-    marked_workflow::pattern_artifact,
     marks::{
         DeclaredScalarPatternInput, ScalarMarkId, Top1PairMixingBoundsConfig,
         Top1PairMixingBoundsResult,
@@ -48,17 +48,6 @@ impl<'a> Top1PairMixingBoundsAnalysisNode<'a> {
         input
             .revalidate_project(project)
             .map_err(NodeError::input)?;
-        let pattern = pattern_artifact(input.pattern())?;
-        let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
-        let window_ref = window_artifact(window)?;
-        let config_ref = config_artifact(
-            input,
-            window,
-            categorical_mark_id,
-            confidence_mark_id,
-            config,
-        )?;
-        let configuration_digest = config_ref.digest();
         let analysis = Top1PairMixingBoundsAnalysis {
             input,
             window,
@@ -66,12 +55,14 @@ impl<'a> Top1PairMixingBoundsAnalysisNode<'a> {
             confidence_mark_id,
             config,
         };
+        let inputs = analysis.input_artifacts()?;
+        let configuration_digest = inputs[3].digest();
         let node = TypedNode::register(
             project,
             id,
             NodeKind::fixed(NODE_KIND, 1, POLICY),
             analysis,
-            [pattern, declared, window_ref, config_ref],
+            inputs,
             configuration_digest,
             adapter_identity("top1-pair-mixing-bounds-node-v1"),
         )?;
@@ -80,6 +71,20 @@ impl<'a> Top1PairMixingBoundsAnalysisNode<'a> {
 
     pub fn spec(&self) -> &NodeSpec {
         self.node.spec()
+    }
+}
+
+impl Top1PairMixingBoundsAnalysis<'_> {
+    fn input_artifacts(&self) -> Result<[ArtifactRef; 4], NodeError> {
+        declared_window_artifacts(self.input, self.window, |_| {
+            config_artifact(
+                self.input,
+                self.window,
+                self.categorical_mark_id,
+                self.confidence_mark_id,
+                self.config,
+            )
+        })
     }
 }
 
@@ -92,21 +97,7 @@ impl NodeAnalysis for Top1PairMixingBoundsAnalysis<'_> {
     }
 
     fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
-        let current = [
-            pattern_artifact(self.input.pattern())?,
-            self.input
-                .declared_artifact_ref()
-                .map_err(NodeError::input)?,
-            window_artifact(self.window)?,
-            config_artifact(
-                self.input,
-                self.window,
-                self.categorical_mark_id,
-                self.confidence_mark_id,
-                self.config,
-            )?,
-        ];
-        crate::workflow_node::verify_inputs(inputs, current)
+        verify_inputs(inputs, self.input_artifacts()?)
     }
 
     fn execute(&self) -> Result<Self::Output, NodeError> {

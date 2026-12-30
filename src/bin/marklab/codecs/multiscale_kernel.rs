@@ -7,40 +7,22 @@ use crate::cli_error::CliError;
 pub(crate) fn read_summaries(
     bytes: &[u8],
 ) -> Result<(Vec<MultiscaleEmbeddingSummary>, Vec<String>), CliError> {
-    let mut reader = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(false)
-        .from_reader(bytes);
-    let headers = reader.headers()?.clone();
-    if headers.len() < 3 || headers.iter().take(2).collect::<Vec<_>>() != ["sample_id", "scale_um"]
-    {
-        return Err(CliError::Input(
-            "multiscale summaries require sample_id,scale_um and embedding_* columns".into(),
-        ));
-    }
-    let feature_names = headers
-        .iter()
-        .skip(2)
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    let mut rows = Vec::new();
-    for record in reader.records() {
-        let record = record?;
-        rows.push(MultiscaleEmbeddingSummary {
-            sample_id: record[0].to_owned(),
-            scale_um: record[1]
-                .parse()
-                .map_err(|_| CliError::Input("summary scale is invalid".into()))?,
-            embedding: (2..record.len())
-                .map(|index| {
-                    record[index].parse::<f64>().map_err(|_| {
-                        CliError::Input(format!("summary value {} is invalid", &headers[index]))
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-        });
-    }
-    Ok((rows, feature_names))
+    super::read_feature_rows(
+        bytes,
+        &["sample_id", "scale_um"],
+        1,
+        "multiscale summaries require sample_id,scale_um and embedding_* columns",
+        "summary value",
+        |row| {
+            Ok(MultiscaleEmbeddingSummary {
+                sample_id: row.text(0),
+                scale_um: row
+                    .number(1)
+                    .map_err(|_| CliError::Input("summary scale is invalid".into()))?,
+                embedding: row.features()?,
+            })
+        },
+    )
 }
 
 pub(crate) fn read_weights(bytes: &[u8]) -> Result<Vec<MultiscaleKernelWeight>, CliError> {

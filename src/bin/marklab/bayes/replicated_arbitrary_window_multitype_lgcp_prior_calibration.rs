@@ -1,3 +1,4 @@
+use super::arbitrary_window_ipp::KernelCubeWorkArgs;
 use std::path::{Path, PathBuf};
 
 use marklab_bayes::backend_versions::NUMPY_VERSION;
@@ -14,7 +15,7 @@ use super::replicated_arbitrary_window_multitype_lgcp::{
     self, MultitypeLgcpLevelArgs, MultitypeLgcpLimitArgs,
 };
 use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel;
-use super::{exchange, publish_json, worker_identity, CliError, PosteriorSamplingArgs};
+use super::{exchange, publish_json, worker_identity, CliError, NutsArgs};
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
@@ -28,7 +29,7 @@ pub(crate) struct Args {
     #[command(flatten)]
     field: LgcpFieldArgs,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    nuts: NutsArgs,
     #[command(flatten)]
     limits: MultitypeLgcpLimitArgs,
     #[command(flatten)]
@@ -54,12 +55,11 @@ pub(crate) struct InferredKernelArgs {
     #[command(flatten)]
     kernel: InferredKernelPriorArgs,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    nuts: NutsArgs,
     #[command(flatten)]
     limits: MultitypeLgcpLimitArgs,
-    /// Upper bound on kernel cube work.
-    #[arg(long)]
-    maximum_kernel_cube_work: u64,
+    #[command(flatten)]
+    kernel_work: KernelCubeWorkArgs,
     /// Upper bound on tree depth.
     #[arg(long)]
     maximum_tree_depth: u32,
@@ -170,7 +170,7 @@ pub(super) fn run_inferred_kernel(args: InferredKernelArgs) -> Result<(), CliErr
             kernel: args.kernel,
             nuts: args.nuts,
             limits: args.limits,
-            maximum_kernel_cube_work: args.maximum_kernel_cube_work,
+            kernel_work: args.kernel_work,
             maximum_tree_depth: args.maximum_tree_depth,
             timeout_seconds: args.simulation.timeout_seconds,
             out: PathBuf::new(),

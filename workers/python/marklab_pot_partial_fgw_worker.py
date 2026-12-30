@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 import sys
 from pathlib import Path
@@ -13,23 +12,24 @@ sys.path.append(str(Path(__file__).resolve().parent))
 import numpy as np
 import ot
 
-from marklab_worker_support import fused_gromov
-from marklab_worker_support.protocol import (
-    MIB,
-    ContractError,
-    integer,
-    read_request,
-    require_versions,
-    run_worker,
-    sha256_hex,
-    worker_digests,
-    write_result,
-)
+from marklab_worker_support import fused_gromov, ordered_results
+from marklab_worker_support.protocol import MIB, ContractError, require_versions, run_worker
 
 # Rust re-serializes one JSON input file of at most 16 MiB. JSON strings never grow, and each of
 # the at most 10,304 numbers (2 x 32 masses, 64 x 128 features, 2 x 32 x 32 structure entries)
 # grows to at most 24 bytes, so a request stays below 16 MiB + 0.25 MiB + 1 KiB of fixed fields.
 MAXIMUM_REQUEST_BYTES = 17 * MIB
+
+
+def validate(request: Any, lock_sha256: str, worker_sha256: str) -> dict[str, Any]:
+    return fused_gromov.validate_request(
+        request,
+        request_format="marklab.pot_partial_fused_gromov_wasserstein_request",
+        extra_request_keys=("transported_mass",),
+        extra_resource_keys=("maximum_solver_fits", "feasibility_tolerance"),
+        lock_sha256=lock_sha256,
+        worker_sha256=worker_sha256,
+    )
 
 
 def summarize(
@@ -155,7 +155,7 @@ def solve(
     )
 
 
-def run(request: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def fit_all(request: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Fit the baseline from each starting plan, then one-at-a-time parameter controls.
 
     Returns the initialization sensitivity (three starts at the requested controls) and the
@@ -200,29 +200,11 @@ def run(request: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, A
     return initialization_sensitivity, parameter_sensitivity
 
 
-def main() -> None:
-    require_versions(pot=ot.__version__)
-    lock_digest, worker_digest = worker_digests(__file__)
-    raw = read_request(MAXIMUM_REQUEST_BYTES)
-    request = fused_gromov.validate_request(
-        json.loads(raw),
-        request_format="marklab.pot_partial_fused_gromov_wasserstein_request",
-        extra_request_keys=("transported_mass",),
-        extra_resource_keys=("maximum_solver_fits", "feasibility_tolerance"),
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
-    )
-    output_limit = integer(
-        request["resources"]["maximum_output_bytes"], "maximum_output_bytes", 1, 16 * MIB
-    )
-    initialization_sensitivity, parameter_sensitivity = run(request)
+def run(request: dict[str, Any]) -> dict[str, Any]:
+    initialization_sensitivity, parameter_sensitivity = fit_all(request)
     best = min(initialization_sensitivity, key=lambda fit: float(fit["regularized_objective"]))
     all_fits = initialization_sensitivity + parameter_sensitivity
-    result = {
-        "format": "marklab.pot_partial_fused_gromov_wasserstein_worker_result",
-        "version": 1,
-        "backend": request["backend"],
-        "request_sha256": sha256_hex(raw),
+    return {
         "fit_state": "complete" if all(fit["converged"] for fit in all_fits) else "nonconverged",
         "best_initialization": best["initialization"],
         "best_plan": best["plan"],
@@ -235,7 +217,17 @@ def main() -> None:
         "parameter_sensitivity": parameter_sensitivity,
         "claim_status": "ensemble_descriptive_alignment_not_correspondence",
     }
-    write_result(result, max_bytes=output_limit, sort_keys=False, newline=False)
+
+
+def main() -> None:
+    require_versions(pot=ot.__version__)
+    ordered_results.serve(
+        __file__,
+        MAXIMUM_REQUEST_BYTES,
+        validate,
+        run,
+        "marklab.pot_partial_fused_gromov_wasserstein_worker_result",
+    )
 
 
 if __name__ == "__main__":

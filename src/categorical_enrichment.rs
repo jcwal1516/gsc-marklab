@@ -10,6 +10,7 @@ use crate::{
     inference::multiple_testing::benjamini_hochberg,
     neighborhood::enrichment::{enrichment_result, LabelPair},
     permutation::labels::deterministic_shuffle,
+    spatial_config::valid_radius,
     EnrichmentStatisticUnavailableReason, NeighborhoodEnrichmentResult,
 };
 
@@ -102,9 +103,7 @@ pub fn categorical_enrichment_from_json(input: &[u8]) -> Result<CategoricalEnric
     let limits = request.limits;
     if request.format != "marklab.categorical_enrichment"
         || request.version != 1
-        || !request.radius_um.is_finite()
-        || request.radius_um <= 0.0
-        || !(request.radius_um * request.radius_um).is_finite()
+        || !valid_radius(request.radius_um)
         || request.permutations == 0
         || request.permutations > limits.maximum_permutations
         || limits.maximum_input_bytes == 0

@@ -4,15 +4,14 @@ use crate::{
     inhomogeneous_spatial::categorical_cross_g_workflow::encode_result as encode_categorical_cross_g_result,
     spatial::{
         InhomogeneousCategoricalCrossPairCorrelationAnalysisNode,
-        InhomogeneousCategoricalCrossPairCorrelationConfig, IsotropicSpatialLimits,
-        TranslationSpatialLimits,
+        InhomogeneousCategoricalCrossPairCorrelationConfig,
     },
     MarklabError, Result,
 };
 
 use super::{
     categorical_mark_project::{prepare, CategoricalAnalysis, PrepareRequest},
-    spatial_args::{CompartmentPairArgs, IntensityNullArgs},
+    spatial_args::{ArcLimitArgs, CompartmentPairArgs, IntensityNullArgs, OverlapLimitArgs},
     spatial_project::SpatialCommand,
 };
 
@@ -69,18 +68,10 @@ pub struct Request {
     pub maximum_arc_membership_queries: Option<usize>,
 }
 
-pub(super) enum EdgeCorrectionRequest {
+enum EdgeLimitArgs {
     StandardBorder,
-    Translation {
-        maximum_overlap_evaluations: usize,
-        maximum_overlap_candidate_work: usize,
-        maximum_overlap_output_vertices: usize,
-    },
-    Isotropic {
-        maximum_visible_arc_evaluations: usize,
-        maximum_arc_segment_tests: usize,
-        maximum_arc_membership_queries: usize,
-    },
+    Translation(OverlapLimitArgs),
+    Isotropic(ArcLimitArgs),
 }
 
 pub(super) fn run_project(request: Request) -> Result<()> {
@@ -92,24 +83,24 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         })
     };
     let edge_correction = match request.edge_correction {
-        CliInhomogeneousCrossEdgeCorrection::StandardBorder => {
-            EdgeCorrectionRequest::StandardBorder
+        CliInhomogeneousCrossEdgeCorrection::StandardBorder => EdgeLimitArgs::StandardBorder,
+        CliInhomogeneousCrossEdgeCorrection::Translation => {
+            EdgeLimitArgs::Translation(OverlapLimitArgs {
+                maximum_overlap_evaluations: required(
+                    request.maximum_overlap_evaluations,
+                    "max-overlap-evaluations",
+                )?,
+                maximum_overlap_candidate_work: required(
+                    request.maximum_overlap_candidate_work,
+                    "max-overlap-candidate-work",
+                )?,
+                maximum_overlap_output_vertices: required(
+                    request.maximum_overlap_output_vertices,
+                    "max-overlap-output-vertices",
+                )?,
+            })
         }
-        CliInhomogeneousCrossEdgeCorrection::Translation => EdgeCorrectionRequest::Translation {
-            maximum_overlap_evaluations: required(
-                request.maximum_overlap_evaluations,
-                "max-overlap-evaluations",
-            )?,
-            maximum_overlap_candidate_work: required(
-                request.maximum_overlap_candidate_work,
-                "max-overlap-candidate-work",
-            )?,
-            maximum_overlap_output_vertices: required(
-                request.maximum_overlap_output_vertices,
-                "max-overlap-output-vertices",
-            )?,
-        },
-        CliInhomogeneousCrossEdgeCorrection::Isotropic => EdgeCorrectionRequest::Isotropic {
+        CliInhomogeneousCrossEdgeCorrection::Isotropic => EdgeLimitArgs::Isotropic(ArcLimitArgs {
             maximum_visible_arc_evaluations: required(
                 request.maximum_visible_arc_evaluations,
                 "max-visible-arc-evaluations",
@@ -122,7 +113,7 @@ pub(super) fn run_project(request: Request) -> Result<()> {
                 request.maximum_arc_membership_queries,
                 "max-arc-membership-queries",
             )?,
-        },
+        }),
     };
     let (mut project, marks) = prepare(PrepareRequest {
         source: &request.pair.source,
@@ -145,48 +136,28 @@ pub(super) fn run_project(request: Request) -> Result<()> {
         request.pair.target_level,
     )
     .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let radius_count = config.intensity_config().radii_um().len();
+    let points = marks.pattern.len();
+    let radii = config.intensity_config().radii_um().len();
+    let pair_visits = request.intensity.maximum_pair_visits;
     let config = match edge_correction {
-        EdgeCorrectionRequest::StandardBorder => config,
-        EdgeCorrectionRequest::Translation {
-            maximum_overlap_evaluations,
-            maximum_overlap_candidate_work,
-            maximum_overlap_output_vertices,
-        } => config
-            .with_translation_correction(
-                TranslationSpatialLimits {
-                    maximum_points: marks.pattern.len(),
-                    maximum_radii: radius_count,
-                    maximum_pair_visits: request.intensity.maximum_pair_visits,
-                    maximum_overlap_evaluations,
-                    maximum_overlap_candidate_work,
-                    maximum_overlap_output_vertices,
-                    maximum_csr_draws: 1,
-                    maximum_retained_bytes: project.memory_bytes,
-                }
-                .checked()
-                .map_err(|error| MarklabError::Validation(error.to_string()))?,
-            )
+        EdgeLimitArgs::StandardBorder => config,
+        EdgeLimitArgs::Translation(overlaps) => config
+            .with_translation_correction(overlaps.limits(
+                points,
+                radii,
+                pair_visits,
+                1,
+                project.memory_bytes,
+            )?)
             .map_err(|error| MarklabError::Validation(error.to_string()))?,
-        EdgeCorrectionRequest::Isotropic {
-            maximum_visible_arc_evaluations,
-            maximum_arc_segment_tests,
-            maximum_arc_membership_queries,
-        } => config
-            .with_isotropic_correction(
-                IsotropicSpatialLimits {
-                    maximum_points: marks.pattern.len(),
-                    maximum_radii: radius_count,
-                    maximum_pair_visits: request.intensity.maximum_pair_visits,
-                    maximum_visible_arc_evaluations,
-                    maximum_arc_segment_tests,
-                    maximum_arc_membership_queries,
-                    maximum_csr_draws: 1,
-                    maximum_retained_bytes: project.memory_bytes,
-                }
-                .checked()
-                .map_err(|error| MarklabError::Validation(error.to_string()))?,
-            )
+        EdgeLimitArgs::Isotropic(arcs) => config
+            .with_isotropic_correction(arcs.limits(
+                points,
+                radii,
+                pair_visits,
+                1,
+                project.memory_bytes,
+            )?)
             .map_err(|error| MarklabError::Validation(error.to_string()))?,
     };
     project.run(

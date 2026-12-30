@@ -34,4 +34,14 @@ fn sparse_heat_stability_replays_across_processes_without_a_second_execution() {
         "marklab.graph_sparse_radius_heat_stability"
     );
     assert_eq!(result["perturbation_replicates"], 4);
+    let replicates = result["perturbations"]
+        .as_array()
+        .expect("replicate results");
+    assert_eq!(replicates.len(), 4);
+    for replicate in replicates {
+        assert_ne!(
+            replicate["graph_digest"], result["baseline"]["graph_digest"],
+            "a perturbed replicate reused the original coordinates"
+        );
+    }
 }

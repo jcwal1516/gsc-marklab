@@ -1,3 +1,4 @@
+use marklab_core::Enclosure;
 use marklab_numerics::canonical_zero;
 
 use crate::{neumaier_sum, CohortInferenceError, InferenceDesign, PermutationAlternative};
@@ -9,9 +10,9 @@ pub(crate) struct TailCounts {
 }
 
 impl TailCounts {
-    pub(crate) fn record(&mut self, statistic: f64, observed: f64) {
-        self.lower += usize::from(statistic <= observed);
-        self.upper += usize::from(statistic >= observed);
+    pub(crate) fn record(&mut self, statistic: Enclosure, observed: Enclosure) {
+        self.lower += usize::from(statistic.at_most(observed));
+        self.upper += usize::from(statistic.at_least(observed));
     }
 
     pub(crate) fn p_value(&self, design: &InferenceDesign) -> f64 {
@@ -22,6 +23,36 @@ impl TailCounts {
             PermutationAlternative::TwoSided => {
                 (2.0 * ((self.lower.min(self.upper) as f64 + 1.0) / denominator)).min(1.0)
             }
+        }
+    }
+}
+
+/// Rounding error of a mean, a difference of two means or a standard error, relative to the
+/// largest magnitude summed. Reading decimals, forming means or paired differences, compensated
+/// sums, centering and division stay below 42 units of 2^-53. This is 64.
+const MEAN_ROUNDING: f64 = 32.0 * f64::EPSILON;
+
+pub(crate) fn largest_magnitude(values: impl IntoIterator<Item = f64>) -> f64 {
+    values.into_iter().map(f64::abs).fold(0.0, f64::max)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Studentized {
+    pub(crate) value: f64,
+    pub(crate) bounds: Enclosure,
+}
+
+impl Studentized {
+    /// `magnitude` is the largest magnitude summed into the contrast, before any cancellation.
+    pub(crate) fn new(contrast: f64, standard_error: f64, magnitude: f64) -> Self {
+        let error = MEAN_ROUNDING * magnitude;
+        Self {
+            value: if standard_error == 0.0 {
+                zero_spread_statistic(contrast)
+            } else {
+                contrast / standard_error
+            },
+            bounds: Enclosure::quotient(contrast, error, standard_error, error),
         }
     }
 }
@@ -39,13 +70,19 @@ pub(crate) fn mean_standard_error(
     require_spread(unchecked_mean_standard_error(values)?)
 }
 
-pub(crate) fn sign_flip_replicate_statistic(values: &[f64]) -> Result<f64, CohortInferenceError> {
-    let summary = unchecked_mean_standard_error(values)?;
-    if summary.standard_error == 0.0 {
-        return Ok(zero_spread_statistic(summary.mean));
+pub(crate) fn sign_flip_replicate_statistic(
+    values: &[f64],
+    magnitude: f64,
+) -> Result<Studentized, CohortInferenceError> {
+    let mut summary = unchecked_mean_standard_error(values)?;
+    if summary.standard_error != 0.0 {
+        summary = require_spread(summary)?;
     }
-    let summary = require_spread(summary)?;
-    Ok(summary.mean / summary.standard_error)
+    Ok(Studentized::new(
+        summary.mean,
+        summary.standard_error,
+        magnitude,
+    ))
 }
 
 /// Exact-fit replicates stay in the tail. A nonzero contrast outranks every finite
@@ -134,7 +171,12 @@ pub(crate) struct WelchContrast {
     pub(crate) group_b_mean: f64,
     pub(crate) effect: f64,
     pub(crate) standard_error: f64,
-    pub(crate) studentized: f64,
+}
+
+impl WelchContrast {
+    pub(crate) fn studentized(&self, magnitude: f64) -> Studentized {
+        Studentized::new(self.effect, self.standard_error, magnitude)
+    }
 }
 
 pub(crate) fn welch_contrast(
@@ -165,8 +207,7 @@ pub(crate) fn welch_contrast(
         ));
     }
     let effect = group_a_mean - group_b_mean;
-    let studentized = effect / standard_error;
-    if !effect.is_finite() || !studentized.is_finite() {
+    if !effect.is_finite() || !(effect / standard_error).is_finite() {
         return Err(CohortInferenceError::NumericalFailure(
             "group contrast produced a non-finite result".into(),
         ));
@@ -178,7 +219,6 @@ pub(crate) fn welch_contrast(
         group_b_mean,
         effect,
         standard_error,
-        studentized,
     })
 }
 

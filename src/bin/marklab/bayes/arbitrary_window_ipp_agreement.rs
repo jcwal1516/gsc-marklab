@@ -5,7 +5,7 @@ pub(crate) use marklab_bayes::protocol::arbitrary_window_ipp_agreement::{
 use std::path::PathBuf;
 
 use super::arbitrary_window_ipp::{
-    ArbitraryWindowInputArgs, ArbitraryWindowLimitArgs, ArbitraryWindowPriorArgs,
+    ArbitraryWindowInputArgs, ArbitraryWindowLimitArgs, ArbitraryWindowPriorArgs, DrawNodeWorkArgs,
 };
 use super::arbitrary_window_ipp_fit;
 use super::arbitrary_window_ipp_fit::PreparedArbitraryWindowIppFit;
@@ -14,7 +14,7 @@ use super::numpyro_replay::check_positive;
 use super::publish_json;
 use super::worker_identity;
 use super::CliError;
-use super::PosteriorSamplingArgs;
+use super::NutsArgs;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
 use marklab_core::backend::ClaimStatus;
@@ -26,12 +26,11 @@ pub(crate) struct AgreementArguments {
     #[command(flatten)]
     priors: ArbitraryWindowPriorArgs,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    nuts: NutsArgs,
     #[command(flatten)]
     limits: ArbitraryWindowLimitArgs,
-    /// Upper bound on draw node work.
-    #[arg(long)]
-    maximum_draw_node_work: u64,
+    #[command(flatten)]
+    draw_work: DrawNodeWorkArgs,
     /// Absolute tolerance for comparing fitted parameter estimates.
     #[arg(long)]
     parameter_absolute_tolerance: f64,
@@ -60,7 +59,7 @@ pub(super) fn run(arguments: Box<AgreementArguments>) -> Result<(), CliError> {
             arguments.priors,
             arguments.nuts.spec(),
             &arguments.limits,
-            arguments.maximum_draw_node_work,
+            arguments.draw_work.maximum_draw_node_work,
             arguments.timeout_seconds,
         ))?;
     let pymc = arbitrary_window_ipp_fit::execute(&prepared)?;

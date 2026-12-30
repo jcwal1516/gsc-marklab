@@ -21,7 +21,7 @@ use super::replicated_conditional_multitype_mark::{
     prepare, Args as FitArgs, MarkHierarchyPriorArgs, Output as FitOutput,
 };
 use super::CliError;
-use super::PosteriorSamplingArgs;
+use super::NutsArgs;
 
 const LABEL: &str = "replicated conditional-mark";
 const MAXIMUM_RESULT_BYTES: u64 = 8 * 1_048_576;
@@ -42,7 +42,7 @@ pub(crate) struct Args {
     #[command(flatten)]
     hierarchy: MarkHierarchyPriorArgs,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    nuts: NutsArgs,
     /// Upper bound on patients.
     #[arg(long)]
     maximum_patients: usize,
@@ -63,7 +63,7 @@ pub(crate) struct Args {
     /// Upper bound on processes.
     #[arg(long)]
     maximum_processes: usize,
-    /// Upper bound on total draw parameter work.
+    /// Upper bound on chains × draws per chain × model parameters, summed over all non-baseline fits.
     #[arg(long)]
     maximum_total_draw_parameter_work: u64,
     /// Posterior change, in standard-deviation units, considered material.

@@ -265,11 +265,6 @@ pub(crate) struct PatternBuilder<'a> {
 }
 
 impl<'a> PatternBuilder<'a> {
-    #[cfg(test)]
-    pub(crate) fn new(mask: &'a TumorMask, source_name: &'static str) -> Self {
-        Self::with_sparse_policy(mask, source_name, false)
-    }
-
     pub(crate) fn with_sparse_policy(
         mask: &'a TumorMask,
         source_name: &'static str,

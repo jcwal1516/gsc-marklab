@@ -6,6 +6,7 @@ use crate::spatial::{
     InhomogeneousSpatialError, InhomogeneousSpatialInference, InhomogeneousSpatialLimits,
     PairCorrelationKernel, PairCorrelationPointStatus,
 };
+use crate::spatial_config::valid_pair_radii;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct InhomogeneousPairCorrelationConfig {
@@ -18,7 +19,11 @@ impl InhomogeneousPairCorrelationConfig {
         intensity: InhomogeneousSpatialConfig,
         pair_bandwidth_um: f64,
     ) -> Result<Self, InhomogeneousSpatialError> {
-        validate_pair_bandwidth(intensity.radii_um(), pair_bandwidth_um)?;
+        validate_pair_bandwidth(
+            intensity.radii_um(),
+            pair_bandwidth_um,
+            InhomogeneousSpatialError::InvalidConfig,
+        )?;
         Ok(Self {
             intensity,
             pair_bandwidth_um,
@@ -34,17 +39,16 @@ impl InhomogeneousPairCorrelationConfig {
     }
 }
 
-pub(super) fn validate_pair_bandwidth(
+pub(super) fn validate_pair_bandwidth<E>(
     radii_um: &[f64],
     pair_bandwidth_um: f64,
-) -> Result<(), InhomogeneousSpatialError> {
+    invalid: impl FnOnce(String) -> E,
+) -> Result<(), E> {
     if !pair_bandwidth_um.is_finite()
         || pair_bandwidth_um <= 0.0
-        || radii_um.iter().any(|radius| {
-            *radius <= pair_bandwidth_um || !(*radius + pair_bandwidth_um).is_finite()
-        })
+        || !valid_pair_radii(radii_um, pair_bandwidth_um)
     {
-        return Err(InhomogeneousSpatialError::InvalidConfig(
+        return Err(invalid(
             "pair bandwidth must be finite, positive, below every radius, and have finite support"
                 .into(),
         ));

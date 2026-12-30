@@ -11,6 +11,7 @@ use marklab_bayes::{sha256_hex, BackendContract};
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::{NullHypothesis, StatisticalUnit};
 
+use super::arbitrary_window_ipp::KernelCubeWorkArgs;
 use super::replicated_arbitrary_window_lgcp_fit::ReplicatedWindowPriorArgs;
 use super::replicated_arbitrary_window_lgcp_inferred_kernel::InferredKernelPriorArgs;
 use super::replicated_arbitrary_window_multitype_lgcp::{
@@ -19,7 +20,7 @@ use super::replicated_arbitrary_window_multitype_lgcp::{
 use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel::{
     self, Args as FitArgs, Prepared as PreparedFit,
 };
-use super::{call_worker, publish_json, worker_identity, CliError, PosteriorSamplingArgs};
+use super::{call_worker, publish_json, worker_identity, CliError, NutsArgs};
 
 const WORKER: &str =
     "marklab_numpyro_replicated_arbitrary_window_multitype_lgcp_inferred_kernel_sbc_worker.py";
@@ -39,12 +40,11 @@ pub(crate) struct Args {
     #[arg(long)]
     pub(crate) replicates_per_scenario: u32,
     #[command(flatten)]
-    pub(crate) nuts: PosteriorSamplingArgs,
+    pub(crate) nuts: NutsArgs,
     #[command(flatten)]
     pub(crate) limits: MultitypeLgcpLimitArgs,
-    /// Upper bound on kernel cube work.
-    #[arg(long)]
-    pub(crate) maximum_kernel_cube_work: u64,
+    #[command(flatten)]
+    pub(crate) kernel_work: KernelCubeWorkArgs,
     /// Upper bound on tree depth.
     #[arg(long)]
     pub(crate) maximum_tree_depth: u32,
@@ -108,7 +108,7 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         kernel: args.kernel,
         nuts: args.nuts,
         limits: args.limits,
-        maximum_kernel_cube_work: args.maximum_kernel_cube_work,
+        kernel_work: args.kernel_work,
         maximum_tree_depth: args.maximum_tree_depth,
         timeout_seconds: args.timeout_seconds,
         out: PathBuf::new(),

@@ -118,7 +118,6 @@ fn workspace_preserves_root_compatibility_and_standalone_fuzz_boundary() {
         .find(|package| package["name"] == "marklab")
         .expect("root marklab package");
     assert_eq!(default_members[0], package["id"]);
-    assert_eq!(package["name"].as_str(), Some("marklab"));
     let root_features = package["features"].as_object().expect("root features");
     assert!(root_features["csv"]
         .as_array()

@@ -9,11 +9,12 @@ use marklab_bayes::FitState;
 
 use super::arbitrary_window_ipp::{
     ArbitraryWindowInputArgs, ArbitraryWindowLimitArgs, ArbitraryWindowPriorArgs,
+    TotalDrawNodeWorkArgs,
 };
 use super::arbitrary_window_ipp_fit;
 use super::publish_json;
 use super::CliError;
-use super::PosteriorSamplingArgs;
+use super::NutsArgs;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
 
@@ -37,12 +38,11 @@ pub(crate) struct Arguments {
     #[command(flatten)]
     priors: ArbitraryWindowPriorArgs,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    nuts: NutsArgs,
     #[command(flatten)]
     limits: ArbitraryWindowLimitArgs,
-    /// Upper bound on total draw node work.
-    #[arg(long)]
-    maximum_total_draw_node_work: u64,
+    #[command(flatten)]
+    total_work: TotalDrawNodeWorkArgs,
     /// Smallest standardized posterior change considered material.
     #[arg(long)]
     material_standardized_shift: f64,
@@ -57,8 +57,8 @@ pub(crate) struct Arguments {
 pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
     if !arguments.material_standardized_shift.is_finite()
         || arguments.material_standardized_shift <= 0.0
-        || arguments.maximum_total_draw_node_work == 0
-        || arguments.maximum_total_draw_node_work > 100_000_000
+        || arguments.total_work.maximum_total_draw_node_work == 0
+        || arguments.total_work.maximum_total_draw_node_work > 100_000_000
     {
         return Err(CliError::Input(
             "quadrature sensitivity threshold or total work bound is invalid".into(),
@@ -83,7 +83,7 @@ pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
                 arguments.priors.clone(),
                 sampling.clone(),
                 &arguments.limits,
-                arguments.maximum_total_draw_node_work,
+                arguments.total_work.maximum_total_draw_node_work,
                 arguments.timeout_seconds,
             ))?,
         ));
@@ -94,10 +94,10 @@ pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
     });
     let total_draw_node_work = total_draw_node_work
         .ok_or_else(|| CliError::Input("quadrature sensitivity work overflows".into()))?;
-    if total_draw_node_work > arguments.maximum_total_draw_node_work {
+    if total_draw_node_work > arguments.total_work.maximum_total_draw_node_work {
         return Err(CliError::Input(format!(
             "quadrature sensitivity work exceeds maximum: {total_draw_node_work} > {}",
-            arguments.maximum_total_draw_node_work
+            arguments.total_work.maximum_total_draw_node_work
         )));
     }
     let mut fits = Vec::with_capacity(prepared.len());

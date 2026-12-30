@@ -4,6 +4,7 @@ use super::arbitrary_window_ipp_fit::ArbitraryWindowIppFitPosterior;
 use super::arbitrary_window_ipp_fit::ArbitraryWindowIppFitResult;
 use super::posterior_validation::fit_state_valid;
 use crate::backend_versions::JAX_VERSION;
+use crate::validation::{scalar_summary_valid, SummarySupport};
 use crate::BackendContract;
 use crate::BayesError;
 use crate::FitState;
@@ -49,14 +50,6 @@ pub fn validate_numpyro(
     source_request_sha256: &str,
 ) -> Result<(), BayesError> {
     let finite = [
-        result.posterior.intercept.mean,
-        result.posterior.intercept.sd,
-        result.posterior.intercept.interval_lower,
-        result.posterior.intercept.interval_upper,
-        result.posterior.coefficient.mean,
-        result.posterior.coefficient.sd,
-        result.posterior.coefficient.interval_lower,
-        result.posterior.coefficient.interval_upper,
         result.total_expected_count_mean,
         result.replicated_total_mean,
         result.replicated_total_sd,
@@ -71,8 +64,8 @@ pub fn validate_numpyro(
         || result.source_request_sha256 != source_request_sha256
         || !result.sampling.matches(&source_request.sampling)
         || !finite
-        || result.posterior.intercept.sd <= 0.0
-        || result.posterior.coefficient.sd <= 0.0
+        || !scalar_summary_valid(&result.posterior.intercept, SummarySupport::Real)
+        || !scalar_summary_valid(&result.posterior.coefficient, SummarySupport::Real)
         || result.total_expected_count_mean <= 0.0
         || result.replicated_total_mean < 0.0
         || result.replicated_total_sd < 0.0

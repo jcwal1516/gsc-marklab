@@ -106,6 +106,13 @@ pub(crate) fn differs_from_observed(reported: f64, observed: f64) -> bool {
     (reported - observed).abs() > 1e-12 * observed.abs().max(1.0)
 }
 
+pub(crate) fn mean(values: impl Iterator<Item = f64>) -> f64 {
+    let (sum, count) = values.fold((0.0, 0_usize), |(sum, count), value| {
+        (sum + value, count + 1)
+    });
+    sum / count as f64
+}
+
 pub(crate) fn mean_and_sample_sd(values: impl ExactSizeIterator<Item = f64> + Clone) -> (f64, f64) {
     let count = values.len();
     let mean = values.clone().sum::<f64>() / count as f64;

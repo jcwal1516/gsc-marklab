@@ -17,6 +17,8 @@ pub(crate) struct CurveEvaluation<P> {
     pub(crate) points: Vec<P>,
     pub(crate) values: Vec<f64>,
     pub(crate) eligible: Vec<bool>,
+    /// Bound on the error that summation leaves in each value. Empty for ratios of counts.
+    pub(crate) rounding: Vec<f64>,
 }
 
 impl<P> CurveEvaluation<P> {
@@ -33,6 +35,7 @@ impl<P> CurveEvaluation<P> {
             points,
             values,
             eligible,
+            rounding: Vec::new(),
         })
     }
 }
@@ -53,6 +56,23 @@ impl GlobalEnvelope {
         permutations: &[Vec<f64>],
         alpha: f64,
         inference_eligible: &[bool],
+    ) -> Result<Self> {
+        Self::from_curves_with_rounding(
+            observed,
+            permutations,
+            alpha,
+            inference_eligible,
+            &vec![0.0; observed.len()],
+        )
+    }
+
+    /// `rounding` bounds the absolute error that sums leave in any curve at each point.
+    pub(crate) fn from_curves_with_rounding(
+        observed: &[f64],
+        permutations: &[Vec<f64>],
+        alpha: f64,
+        inference_eligible: &[bool],
+        rounding: &[f64],
     ) -> Result<Self> {
         if observed.is_empty() {
             return Err(MarklabError::Validation(
@@ -77,7 +97,7 @@ impl GlobalEnvelope {
                 "all permutation curves must match observed curve length".into(),
             )
         })?;
-        Self::from_matrix_with_eligibility(observed, &matrix, alpha, inference_eligible)
+        Self::from_matrix_with_rounding(observed, &matrix, alpha, inference_eligible, rounding)
     }
 
     pub(crate) fn from_matrix_with_eligibility(
@@ -85,6 +105,22 @@ impl GlobalEnvelope {
         permutations: &F64Matrix,
         alpha: f64,
         inference_eligible: &[bool],
+    ) -> Result<Self> {
+        Self::from_matrix_with_rounding(
+            observed,
+            permutations,
+            alpha,
+            inference_eligible,
+            &vec![0.0; observed.len()],
+        )
+    }
+
+    pub(crate) fn from_matrix_with_rounding(
+        observed: &[f64],
+        permutations: &F64Matrix,
+        alpha: f64,
+        inference_eligible: &[bool],
+        rounding: &[f64],
     ) -> Result<Self> {
         if observed.is_empty() {
             return Err(MarklabError::Validation(
@@ -129,11 +165,23 @@ impl GlobalEnvelope {
         }
 
         let rows = permutations.iter_rows().collect::<Vec<_>>();
-        let envelope = marklab_numerics::extreme_rank_length_envelope_with_eligibility(
+        // Equal ratios of different counts also round apart, by fewer than eight units of 2^-53.
+        let rounding = rounding
+            .iter()
+            .enumerate()
+            .map(|(point, error)| {
+                let largest = rows.iter().fold(observed[point].abs(), |largest, row| {
+                    largest.max(row[point].abs())
+                });
+                error + 4.0 * f64::EPSILON * largest
+            })
+            .collect::<Vec<_>>();
+        let envelope = marklab_numerics::extreme_rank_length_envelope_with_rounding(
             observed,
             &rows,
             alpha,
             inference_eligible,
+            &rounding,
         )
         .map_err(|error| MarklabError::Compute(error.to_string()))?;
 

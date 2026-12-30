@@ -112,11 +112,17 @@ fn required<'a, T: Array + 'static>(batch: &'a RecordBatch, name: &str) -> Resul
         .schema()
         .index_of(name)
         .map_err(|error| MarklabError::Schema(error.to_string()))?;
-    batch
+    let column = batch
         .column(index)
         .as_any()
         .downcast_ref::<T>()
-        .ok_or_else(|| MarklabError::Schema(format!("column {name} has unexpected type")))
+        .ok_or_else(|| MarklabError::Schema(format!("column {name} has unexpected type")))?;
+    if column.null_count() > 0 {
+        return Err(MarklabError::Schema(format!(
+            "column {name} has missing values"
+        )));
+    }
+    Ok(column)
 }
 
 fn optional<'a, T: Array + 'static>(batch: &'a RecordBatch, name: &str) -> Result<Option<&'a T>> {

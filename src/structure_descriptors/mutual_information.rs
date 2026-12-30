@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use marklab_core::Enclosure;
 use serde::{Deserialize, Serialize};
 use statrs::function::gamma::digamma;
 
@@ -246,7 +247,14 @@ pub fn mutual_information_from_json(input: &[u8]) -> Result<MutualInformationRes
         let count = null.len() as f64;
         let mean = null.iter().sum::<f64>() / count;
         let variance = null.iter().map(|value| (value - mean).powi(2)).sum::<f64>() / count;
-        let exceed = null.iter().filter(|&&value| value >= estimate).count();
+        // Neighbor counts up to `n` give digammas of at most ln(n) + 1, and each addition rounds
+        // a partial sum over the cells.
+        let error = 2.0 * (n as f64 + 4.0) * f64::EPSILON * ((n as f64).ln() + 1.0);
+        let observed = Enclosure::around(estimate, error);
+        let exceed = null
+            .iter()
+            .filter(|&&value| Enclosure::around(value, error).at_least(observed))
+            .count();
         (mean, variance.sqrt(), (1 + exceed) as f64 / (count + 1.0))
     });
     Ok(MutualInformationResult {

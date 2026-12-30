@@ -1,9 +1,12 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::categorical_input::{
-    prepare_categorical_input, CategoricalCellView, CategoricalChannelView, CategoricalInputError,
-    CategoricalInputLimits, PreparedCategoricalInput,
+use crate::{
+    categorical_input::{
+        prepare_categorical_input, CategoricalCellView, CategoricalChannelView,
+        CategoricalInputError, CategoricalInputLimits, PreparedCategoricalInput,
+    },
+    spatial_config::valid_radius,
 };
 
 pub const CATEGORICAL_COOCCURRENCE_FORMAT: &str = "marklab.categorical_cooccurrence_result";
@@ -497,7 +500,7 @@ fn validate_radii(
         )));
     }
     for (index, radius) in radii_um.iter().copied().enumerate() {
-        if !radius.is_finite() || radius <= 0.0 || !(radius * radius).is_finite() {
+        if !valid_radius(radius) {
             return Err(invalid(format!(
                 "radius row {index} must be finite, positive, and safely squareable"
             )));

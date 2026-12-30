@@ -7,8 +7,7 @@ pub(super) use super::super::driver::{
     CELL_TABLE_METADATA_KEYS as METADATA_KEYS, CELL_TABLE_SCHEMA_ID as SCHEMA_ID,
 };
 use super::super::{
-    arrow::physical::validity_bytes, driver::cell_table_metadata,
-    CellEmbeddingTablePhysicalBindings, ColumnarError,
+    driver::cell_table_metadata, CellEmbeddingTablePhysicalBindings, ColumnarError,
 };
 
 pub(super) const PARQUET_MAGIC: &[u8; 4] = b"PAR1";
@@ -74,48 +73,4 @@ pub(super) fn profile_properties(
         page_bytes: PAGE_BYTES,
         row_group_rows: ROW_GROUP_ROWS,
     }
-}
-
-pub(super) fn embedding_decoded_bytes(
-    row_count: usize,
-    dimension: u32,
-    identifier_bytes: usize,
-    status_bytes: usize,
-) -> Result<u64, ColumnarError> {
-    let dimension = usize::try_from(dimension).map_err(|_| ColumnarError::SizeOverflow)?;
-    let mut required = 0_usize;
-    let mut start = 0_usize;
-    while start < row_count {
-        let rows = row_count
-            .checked_sub(start)
-            .ok_or(ColumnarError::SizeOverflow)?
-            .min(PUBLIC_BATCH_ROWS);
-        let components = rows
-            .checked_mul(dimension)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        let offsets = rows
-            .checked_add(1)
-            .and_then(|value| value.checked_mul(size_of::<i32>()))
-            .and_then(|value| value.checked_mul(2))
-            .ok_or(ColumnarError::SizeOverflow)?;
-        let validity = validity_bytes(rows)?
-            .checked_mul(3)
-            .and_then(|value| value.checked_add(validity_bytes(components).ok()?))
-            .ok_or(ColumnarError::SizeOverflow)?;
-        required = required
-            .checked_add(
-                components
-                    .checked_mul(size_of::<f32>())
-                    .and_then(|value| value.checked_add(offsets))
-                    .and_then(|value| value.checked_add(validity))
-                    .ok_or(ColumnarError::SizeOverflow)?,
-            )
-            .ok_or(ColumnarError::SizeOverflow)?;
-        start = start.checked_add(rows).ok_or(ColumnarError::SizeOverflow)?;
-    }
-    required = required
-        .checked_add(identifier_bytes)
-        .and_then(|value| value.checked_add(status_bytes))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    u64::try_from(required).map_err(|_| ColumnarError::SizeOverflow)
 }

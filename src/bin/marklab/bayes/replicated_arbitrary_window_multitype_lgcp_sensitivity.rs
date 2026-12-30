@@ -22,7 +22,7 @@ use super::replicated_arbitrary_window_multitype_lgcp::{
     prepare, Args as FitArgs, MultitypeLgcpLevelArgs, MultitypeLgcpLimitArgs, Output as FitOutput,
 };
 use super::CliError;
-use super::PosteriorSamplingArgs;
+use super::NutsArgs;
 
 const LABEL: &str = "replicated multitype LGCP";
 const MAXIMUM_RESULT_BYTES: u64 = 16 * 1_048_576;
@@ -42,7 +42,7 @@ pub(crate) struct Args {
     #[command(flatten)]
     field: LgcpFieldArgs,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    nuts: NutsArgs,
     #[command(flatten)]
     limits: MultitypeLgcpLimitArgs,
     /// Maximum worker execution time in seconds.
@@ -54,7 +54,7 @@ pub(crate) struct Args {
     /// Maximum concurrent scenario refits (1–4).
     #[arg(long)]
     maximum_processes: usize,
-    /// Upper bound on total draw node type work.
+    /// Upper bound on chains × draws per chain × node-by-type rows, summed over all non-baseline fits.
     #[arg(long)]
     maximum_total_draw_node_type_work: u64,
     /// Posterior change, in standard-deviation units, considered material.

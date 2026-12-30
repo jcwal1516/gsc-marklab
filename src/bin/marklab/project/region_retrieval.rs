@@ -10,12 +10,11 @@ use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
 use serde::{Deserialize, Serialize};
 
-use super::cli_schema::RegionRetrievalProjectArgs;
 use super::{
     bayes,
     durable::{self, Codec, NodeContract, Source, SourceNode},
     result_check::within_one_ulp,
-    CliError,
+    CliError, InProject,
 };
 use marklab_bayes::ClaimStatus;
 
@@ -25,15 +24,18 @@ const TRAINING_KIND: &str =
 const QUERY_KIND: &str = "application/vnd.marklab.source.region-retrieval-query+csv;version=1";
 const IMPLEMENTATION_IDENTITY: &str = "marklab-project-region-retrieval-node-v2";
 
-pub(super) fn run(args: RegionRetrievalProjectArgs) -> Result<(), CliError> {
-    let RegionRetrievalProjectArgs {
+pub(super) fn run(args: InProject<bayes::RetrieveAnalogousRegionsArgs>) -> Result<(), CliError> {
+    let InProject {
         project: project_path,
-        training: training_path,
-        query: query_path,
-        k,
-        leakage_policy,
-        maximum_component_candidate_visits,
-        out: output_path,
+        command:
+            bayes::RetrieveAnalogousRegionsArgs {
+                training: training_path,
+                query: query_path,
+                k,
+                leakage_policy,
+                maximum_component_candidate_visits,
+                out: output_path,
+            },
     } = args;
     const LABEL: &str = "region retrieval sources";
     let sources = Source::identify_all([training_path, query_path], &[TRAINING_KIND, QUERY_KIND])?;

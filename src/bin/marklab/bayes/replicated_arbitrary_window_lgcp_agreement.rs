@@ -1,3 +1,4 @@
+use super::arbitrary_window_ipp::DrawNodeWorkArgs;
 use std::path::PathBuf;
 
 use marklab_bayes::protocol::replicated_arbitrary_window_lgcp_agreement::agreement;
@@ -7,7 +8,7 @@ use super::numpyro_replay::{self, check_tree_depths, FieldThresholdArgs};
 use super::replicated_arbitrary_window_lgcp_fit::{
     self, ReplicatedLgcpInputArgs, ReplicatedLgcpLimitArgs, ReplicatedWindowPriorArgs,
 };
-use super::{publish_json, CliError, PosteriorSamplingArgs};
+use super::{publish_json, CliError, NutsArgs};
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Arguments {
@@ -18,12 +19,11 @@ pub(crate) struct Arguments {
     #[command(flatten)]
     field: LgcpFieldArgs,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    nuts: NutsArgs,
     #[command(flatten)]
     limits: ReplicatedLgcpLimitArgs,
-    /// Upper bound on draw node work.
-    #[arg(long)]
-    maximum_draw_node_work: u64,
+    #[command(flatten)]
+    draw_work: DrawNodeWorkArgs,
     #[command(flatten)]
     thresholds: FieldThresholdArgs,
     /// Maximum NUTS tree depth for the NumPyro fit.
@@ -53,7 +53,7 @@ pub(super) fn run(arguments: Arguments) -> Result<(), CliError> {
             field: arguments.field,
             nuts: arguments.nuts,
             limits: arguments.limits,
-            maximum_draw_node_work: arguments.maximum_draw_node_work,
+            draw_work: arguments.draw_work,
             timeout_seconds: arguments.timeout_seconds,
             out: PathBuf::new(),
         },

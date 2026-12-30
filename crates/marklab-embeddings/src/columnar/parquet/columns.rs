@@ -8,22 +8,20 @@ use marklab_parquet::{ArrowWriter, ParquetMetaData, WriterProperties};
 
 use super::{
     compact::CompactLimits,
-    format::{
-        ColumnMetaData, Encoding, FieldRepetitionType, FileMetaData, PageHeader, PageType,
-        SchemaElement, Type,
-    },
+    format::{ColumnMetaData, FieldRepetitionType, FileMetaData, PageHeader, SchemaElement, Type},
     levels::check_level_stream,
-    memory::{decode_peak, estimate_writer, GroupInput, WriterEstimates},
+    memory::{estimate_writer, GroupInput, WriterEstimates},
     physical::{
         decode_metadata, level_error, parquet_failure, read_bytes_at, read_data_page, read_footer,
         validate_fixed_width, validate_plain_strings, validate_plain_u64, validate_row_group_tree,
-        validate_strings, visit_row_groups, PhysicalDataPage, RawFooter,
+        validate_strings, PhysicalDataPage, RawFooter,
     },
     preflight::footer_compact_limits_with_metadata,
     profile::{
-        MAXIMUM_APPLICATION_METADATA_BYTES, MAXIMUM_FOOTER_BYTES, MAXIMUM_PAGE_BYTES, PAGE_ROWS,
-        PUBLIC_BATCH_ROWS, ROW_GROUP_ROWS,
+        MAXIMUM_APPLICATION_METADATA_BYTES, MAXIMUM_FOOTER_BYTES, PAGE_ROWS, PUBLIC_BATCH_ROWS,
+        ROW_GROUP_ROWS,
     },
+    read::visit_groups,
     schema::{is_flat_group, is_required_i64, is_required_utf8, is_unsigned_u64},
     writer::ParquetDigestingWriter,
 };
@@ -250,9 +248,6 @@ pub(in crate::columnar::parquet) fn prepare_profile<R: LogicalRow, S: Read + See
                 read_column_chunk(reader, start, end, raw_retained, &mut retained, budgets)?;
             validate_pages(
                 &chunk,
-                start,
-                start,
-                end,
                 column,
                 group_start,
                 rows,
@@ -289,12 +284,8 @@ pub(in crate::columnar::parquet) fn read_column_chunk<S: Read + Seek + ?Sized>(
 }
 
 /// Without canonical rows, validate only PLAIN encoding and the supplied presence pattern.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::columnar::parquet) fn validate_pages<R: LogicalRow>(
-    bytes: &[u8],
-    base_offset: usize,
-    start: usize,
-    end: usize,
+    chunk: &[u8],
     column_index: usize,
     group_start_row: usize,
     group_rows: usize,
@@ -306,32 +297,24 @@ pub(in crate::columnar::parquet) fn validate_pages<R: LogicalRow>(
         _ => None,
     };
     validate_page_sequence(
-        bytes,
-        base_offset,
-        start,
-        end,
+        chunk,
         group_rows,
         ParquetFailure::InvalidPage,
         |page, page_start_row| {
             let absolute_start = group_start_row
                 .checked_add(page_start_row)
                 .ok_or(ColumnarError::SizeOverflow)?;
+            let (rows, nulls, definitions) = validate_page_declarations(
+                &page.header,
+                optional.is_some(),
+                page_start_row,
+                group_rows,
+            )?;
             let Some(get) = optional else {
-                let rows = validate_page_declarations(
-                    &page.header,
-                    page.body.len(),
-                    page.body.len(),
-                    page.end,
-                    end,
-                    page_start_row,
-                    group_rows,
-                )?;
                 validate_plain_values(page.body, column_index, absolute_start, rows, canonical)?;
                 return Ok(rows);
             };
             let invalid = || parquet_failure(ParquetFailure::InvalidPage);
-            let (rows, nulls, definitions) =
-                validate_optional_declarations(&page.header, page_start_row, group_rows)?;
             let levels = page.body.get(..definitions).ok_or_else(invalid)?;
             validate_presence(levels, rows, nulls, |row| {
                 let row = absolute_start.checked_add(row)?;
@@ -360,10 +343,11 @@ pub(in crate::columnar::parquet) fn no_presence(_row: usize) -> Option<bool> {
     None
 }
 
-/// Returns row count, null count and definition-level bytes for a statistics-free PLAIN Data
-/// Page V2.
-fn validate_optional_declarations(
+/// Checks the counts of a page that [`read_data_page`] accepted. Returns row count, null count and
+/// definition-level bytes.
+fn validate_page_declarations(
     header: &PageHeader,
+    optional: bool,
     page_start_row: usize,
     group_rows: usize,
 ) -> Result<(usize, usize, usize), ColumnarError> {
@@ -378,10 +362,8 @@ fn validate_optional_declarations(
         || rows != group_rows.saturating_sub(page_start_row).min(PAGE_ROWS)
         || values != rows
         || repetitions != 0
-        || definitions == 0
-        || page_start_row
-            .checked_add(rows)
-            .is_none_or(|value| value > group_rows)
+        || (definitions != 0) != optional
+        || (nulls != 0 && !optional)
     {
         return Err(invalid());
     }
@@ -405,21 +387,17 @@ pub(in crate::columnar::parquet) fn validate_presence(
     check_level_stream(levels, rows, |row| present(row).map(u8::from)).map_err(level_error)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(in crate::columnar::parquet) fn validate_page_sequence(
-    bytes: &[u8],
-    base_offset: usize,
-    start: usize,
-    end: usize,
+    chunk: &[u8],
     group_rows: usize,
     header_failure: ParquetFailure,
     mut validate_page: impl FnMut(&PhysicalDataPage<'_>, usize) -> Result<usize, ColumnarError>,
 ) -> Result<usize, ColumnarError> {
-    let mut cursor = start;
+    let mut cursor = 0_usize;
     let mut page_count = 0_usize;
     let mut page_start_row = 0_usize;
-    while cursor < end {
-        let page = read_data_page(bytes, base_offset, cursor, end, header_failure)?;
+    while cursor < chunk.len() {
+        let page = read_data_page(chunk, cursor, header_failure)?;
         let rows = validate_page(&page, page_start_row)?;
         page_start_row = page_start_row
             .checked_add(rows)
@@ -429,53 +407,10 @@ pub(in crate::columnar::parquet) fn validate_page_sequence(
             .ok_or(ColumnarError::SizeOverflow)?;
         cursor = page.end;
     }
-    if cursor != end || page_start_row != group_rows {
+    if page_start_row != group_rows {
         return Err(parquet_failure(ParquetFailure::InvalidPage));
     }
     Ok(page_count)
-}
-
-pub(in crate::columnar::parquet) fn validate_page_declarations(
-    header: &PageHeader,
-    body_bytes: usize,
-    uncompressed: usize,
-    page_end: usize,
-    column_end: usize,
-    page_start_row: usize,
-    group_rows: usize,
-) -> Result<usize, ColumnarError> {
-    let page = header
-        .data_page_header_v2
-        .as_ref()
-        .ok_or_else(|| parquet_failure(ParquetFailure::InvalidPage))?;
-    let rows =
-        usize::try_from(page.num_rows).map_err(|_| parquet_failure(ParquetFailure::InvalidPage))?;
-    let values = usize::try_from(page.num_values)
-        .map_err(|_| parquet_failure(ParquetFailure::InvalidPage))?;
-    if body_bytes > MAXIMUM_PAGE_BYTES
-        || body_bytes != uncompressed
-        || page_end > column_end
-        || header.type_ != PageType::DATA_PAGE_V2
-        || header.crc.is_some()
-        || header.data_page_header.is_some()
-        || header.index_page_header.is_some()
-        || header.dictionary_page_header.is_some()
-        || page.encoding != Encoding::PLAIN
-        || page.is_compressed != Some(false)
-        || page.statistics.is_some()
-        || rows == 0
-        || rows != group_rows.saturating_sub(page_start_row).min(PAGE_ROWS)
-        || values != rows
-        || page.num_nulls != 0
-        || page.definition_levels_byte_length != 0
-        || page.repetition_levels_byte_length != 0
-        || page_start_row
-            .checked_add(rows)
-            .is_none_or(|value| value > group_rows)
-    {
-        return Err(parquet_failure(ParquetFailure::InvalidPage));
-    }
-    Ok(rows)
 }
 
 fn validate_plain_values<R: LogicalRow>(
@@ -496,7 +431,9 @@ fn validate_plain_values<R: LogicalRow>(
         .get(start..end)
         .ok_or_else(|| parquet_failure(ParquetFailure::InvalidPage))?;
     match R::COLUMNS.get(column).map(|column| column.values) {
-        Some(ColumnValues::Utf8(get)) => validate_plain_strings(bytes, selected.iter().map(get)),
+        Some(ColumnValues::Utf8(get)) => {
+            validate_plain_strings(bytes, rows, |row| selected.get(row).map(get))
+        }
         Some(ColumnValues::UInt64(get)) => validate_plain_u64(bytes, selected.iter().map(get)),
         Some(ColumnValues::Int64(get)) => {
             validate_plain_u64(bytes, selected.iter().map(|row| get(row) as u64))
@@ -519,41 +456,16 @@ pub(in crate::columnar::parquet) fn decode_groups<R: LogicalRow, S: Read + Seek 
     mut visit: impl FnMut(usize, &StockRow<'_, R>) -> Result<(), ColumnarError>,
 ) -> Result<(), ColumnarError> {
     let stock_decode = parquet_failure(ParquetFailure::StockDecode);
-    decode_row_groups(
-        source,
-        expected_schema,
-        prepared_metadata,
-        retained_preflight,
-        canonical.len(),
-        budgets,
-        |batch, global_row| visit_stock_batch(batch, stock_decode, global_row, &mut visit),
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(in crate::columnar::parquet) fn decode_row_groups<S: Read + Seek + ?Sized>(
-    source: &mut S,
-    expected_schema: Schema,
-    prepared_metadata: ParquetMetaData,
-    retained_preflight: usize,
-    expected_rows: usize,
-    budgets: EmbeddingColumnarBudgets,
-    visit_batch: impl FnMut(&RecordBatch, &mut usize) -> Result<(), ColumnarError>,
-) -> Result<(), ColumnarError> {
-    let retained = decode_peak(&prepared_metadata, &expected_schema, 0)?.max(retained_preflight);
-    enforce_retained_budget(retained, budgets)?;
-
-    let global_row = visit_row_groups(
+    visit_groups(
         source,
         &prepared_metadata,
         expected_schema,
+        canonical.len(),
+        retained_preflight,
+        0,
         budgets,
-        visit_batch,
-    )?;
-    if global_row != expected_rows {
-        return Err(parquet_failure(ParquetFailure::InvalidRowCount));
-    }
-    Ok(())
+        |batch, global_row| visit_stock_batch(batch, stock_decode, global_row, &mut visit),
+    )
 }
 
 pub(in crate::columnar::parquet) fn writer_estimates<R: LogicalRow>(

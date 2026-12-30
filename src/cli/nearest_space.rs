@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use crate::{
-    output::{NearestSpaceOutputContext, NearestSpaceOutputWriter},
+    output::{require_new_or_empty_directory, NearestSpaceOutputContext, NearestSpaceOutputWriter},
     spatial::{
         NearestSpaceAnalysisNode, NearestSpaceConfig, NearestSpaceError, NearestSpaceLimits,
     },
@@ -16,12 +16,14 @@ use super::{
 const NODE_ID: &str = "nearest-space-analysis";
 
 pub(super) fn run(request: NearestSpaceRequest) -> Result<()> {
+    require_new_or_empty_directory(&request.source.out)?;
     let prepared = prepare(&request)?;
     let run = run_in_memory(&prepared, NODE_ID, NearestSpaceAnalysisNode::new)?;
     write_output(&request, "nearest-space", run)
 }
 
 pub(super) fn run_project(project_path: PathBuf, request: NearestSpaceRequest) -> Result<()> {
+    require_new_or_empty_directory(&request.source.out)?;
     let (prepared, sources) =
         prepare_with_sources(&request.source, "nearest-space", || prepare(&request))?;
     run_durable(

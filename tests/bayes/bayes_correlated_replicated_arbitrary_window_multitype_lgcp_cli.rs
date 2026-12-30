@@ -7,10 +7,11 @@ use crate::support::{
 
 #[test]
 fn correlated_multitype_lgcp_exposes_identified_cross_type_covariance_and_spatial_ppc() {
+    // The reference type leads the pairs, so choose one that does not sort first.
+    let options = CORRELATED_TYPES.replace("--reference-type A", "--reference-type B");
+    assert_ne!(options, CORRELATED_TYPES);
     let result = run(
-        &format!(
-            "bayes fit-correlated-replicated-arbitrary-window-multitype-lgcp {CORRELATED_TYPES}"
-        ),
+        &format!("bayes fit-correlated-replicated-arbitrary-window-multitype-lgcp {options}"),
         correlated_types(),
     );
     assert_eq!(
@@ -55,7 +56,7 @@ fn correlated_multitype_lgcp_exposes_identified_cross_type_covariance_and_spatia
             .as_f64()
             .unwrap()
     };
-    assert!(mean_for("A", "B") > 0.1, "{correlations:?}");
+    assert!(mean_for("B", "A") > 0.1, "{correlations:?}");
     assert!(mean_for("A", "C") < -0.1, "{correlations:?}");
     let matrix = result["posterior_mean_correlation_matrix"]
         .as_array()

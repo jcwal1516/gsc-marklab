@@ -1,7 +1,7 @@
 use crate::is_worker_timeout;
 use crate::validation::require_identifier;
 use crate::validation::{
-    claim_if_complete, is_sha256, validate_fit_state,
+    claim_if_complete, is_sha256, mean, validate_fit_state,
     validate_mcse_summary as validate_supported_summary, SummarySupport,
 };
 
@@ -458,16 +458,14 @@ fn validate_predictive(
     let mean_difference = |field: fn(&BetaBinomialGroupGenderPatientData) -> &str,
                            comparison: &str,
                            reference: &str| {
-        let mean = |level: &str| {
-            let values = request
+        let level_mean = |level: &str| {
+            let patients = request
                 .patients
                 .iter()
-                .filter(|patient| field(patient) == level)
-                .map(|patient| patient.successes as f64 / patient.trials as f64)
-                .collect::<Vec<_>>();
-            values.iter().sum::<f64>() / values.len() as f64
+                .filter(|patient| field(patient) == level);
+            mean(patients.map(|patient| patient.successes as f64 / patient.trials as f64))
         };
-        mean(comparison) - mean(reference)
+        level_mean(comparison) - level_mean(reference)
     };
     let group = mean_difference(
         |patient| patient.group.as_str(),

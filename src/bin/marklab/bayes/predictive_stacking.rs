@@ -7,6 +7,7 @@ use serde::Serialize;
 use super::cli_schema::PredictiveStackingArgs;
 use super::worker_identity;
 use super::{embedding_spatial, CliError, Prepared};
+use crate::codecs::read_feature_rows;
 
 pub(super) fn run(args: PredictiveStackingArgs) -> Result<(), CliError> {
     let PredictiveStackingArgs {
@@ -15,39 +16,20 @@ pub(super) fn run(args: PredictiveStackingArgs) -> Result<(), CliError> {
         out,
     } = args;
     let input_bytes = embedding_spatial::read(&input)?;
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(input_bytes.as_slice());
-    let headers = reader.headers()?.clone();
-    if headers.len() < 4
-        || headers.iter().take(2).collect::<Vec<_>>() != ["patient_id", "held_out_unit"]
-    {
-        return Err(CliError::Input(
-            "predictive-stacking CSV header differs".into(),
-        ));
-    }
-    let model_names = headers
-        .iter()
-        .skip(2)
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    let mut patients = Vec::new();
-    for row in reader.records() {
-        let row = row?;
-        patients.push(PredictiveStackingPatient {
-            patient_id: row[0].into(),
-            held_out_unit: row[1].into(),
-            log_predictive_densities: row
-                .iter()
-                .skip(2)
-                .map(|value| {
-                    value.parse().map_err(|_| {
-                        CliError::Input("predictive-stacking log density is invalid".into())
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-        });
-    }
+    let (patients, model_names) = read_feature_rows(
+        &input_bytes,
+        &["patient_id", "held_out_unit"],
+        2,
+        "predictive-stacking CSV header differs",
+        "predictive-stacking log density",
+        |row| {
+            Ok(PredictiveStackingPatient {
+                patient_id: row.text(0),
+                held_out_unit: row.text(1),
+                log_predictive_densities: row.features()?,
+            })
+        },
+    )?;
     let repository = &marklab::backend::python_backend_assets_root()?;
     let worker_name = "marklab_scipy_predictive_stacking_worker.py";
     let identity = worker_identity(repository, worker_name)?;

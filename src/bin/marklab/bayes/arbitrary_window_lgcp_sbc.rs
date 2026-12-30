@@ -4,11 +4,12 @@ use marklab_bayes::protocol::arbitrary_window_lgcp_sbc::{SbcResult, WorkerReques
 
 use super::arbitrary_window_ipp::{
     ArbitraryWindowLimitArgs, ArbitraryWindowMembershipInputArgs, ArbitraryWindowPriorArgs,
+    DrawNodeWorkArgs,
 };
 use super::arbitrary_window_lgcp_fit::{self, LgcpFieldArgs, LgcpPredictionArgs};
 use super::cli_schema::SbcAcceptance;
 use super::cross_backend::{self, sbc_worker};
-use super::{worker_identity, ArbitraryWindowLgcpFitArgs, CliError, PosteriorSamplingArgs};
+use super::{worker_identity, ArbitraryWindowLgcpFitArgs, CliError, NutsArgs};
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Arguments {
@@ -22,12 +23,11 @@ pub(crate) struct Arguments {
     #[arg(long)]
     replicates: u32,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    nuts: NutsArgs,
     #[command(flatten)]
     limits: ArbitraryWindowLimitArgs,
-    /// Upper bound on draw node work.
-    #[arg(long)]
-    maximum_draw_node_work: u64,
+    #[command(flatten)]
+    draw_work: DrawNodeWorkArgs,
     #[command(flatten)]
     prediction: LgcpPredictionArgs,
     #[command(flatten)]
@@ -49,7 +49,7 @@ pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
         field: arguments.field,
         nuts: arguments.nuts,
         limits: arguments.limits,
-        maximum_draw_node_work: arguments.maximum_draw_node_work,
+        draw_work: arguments.draw_work,
         prediction: arguments.prediction,
         timeout_seconds,
         out: PathBuf::new(),

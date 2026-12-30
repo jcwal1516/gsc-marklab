@@ -5,12 +5,10 @@ use marklab_workflow::{NodeError, NodeId};
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::{
-    marked_workflow::pattern_artifact,
     marks::{DeclaredScalarPatternInput, ScalarMarkId},
-    observation_window_artifact::frame_bound_window_artifact,
     workflow_node::{
-        adapter_identity, pretty_json, verify_declared_window_group, NodeAnalysis, NodeKind,
-        TypedNode,
+        adapter_identity, declared_window_artifacts, pretty_json, verify_inputs, NodeAnalysis,
+        NodeKind, TypedNode,
     },
     ObservationWindow2D,
 };
@@ -55,25 +53,27 @@ impl<C: SoftSimplexEstimator> SoftSimplexAnalysis<'_, C> {
         project: &mut MarklabProject,
         id: NodeId,
     ) -> Result<TypedNode<Self>, NodeError> {
-        let declared = self
-            .input
+        self.input
             .revalidate_project(project)
             .map_err(NodeError::input)?;
-        let pattern = pattern_artifact(self.input.pattern())?;
-        let window = frame_bound_window_artifact(self.window)?;
-        let config = self
-            .config
-            .config_artifact(declared.digest(), self.window, self.mark_id)?;
-        let configuration_digest = config.digest();
+        let inputs = self.input_artifacts()?;
+        let configuration_digest = inputs[3].digest();
         TypedNode::register(
             project,
             id,
             C::KIND,
             self,
-            [pattern, declared, window, config],
+            inputs,
             configuration_digest,
             adapter_identity(C::IMPLEMENTATION),
         )
+    }
+
+    fn input_artifacts(&self) -> Result<[ArtifactRef; 4], NodeError> {
+        declared_window_artifacts(self.input, self.window, |declared| {
+            self.config
+                .config_artifact(declared, self.window, self.mark_id)
+        })
     }
 }
 
@@ -86,10 +86,7 @@ impl<C: SoftSimplexEstimator> NodeAnalysis for SoftSimplexAnalysis<'_, C> {
     }
 
     fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
-        verify_declared_window_group(inputs, self.input, self.window, |declared| {
-            self.config
-                .config_artifact(declared, self.window, self.mark_id)
-        })
+        verify_inputs(inputs, self.input_artifacts()?)
     }
 
     fn execute(&self) -> Result<Self::Output, NodeError> {

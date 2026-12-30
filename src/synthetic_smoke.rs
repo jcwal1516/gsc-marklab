@@ -10,7 +10,6 @@ mod statistics;
 mod tests;
 
 pub use marked::run_synthetic_smoke;
-pub use model::MultimodalSyntheticSmokeSummary;
 pub use multimodal::run_multimodal_synthetic_smoke;
 
 #[cfg(test)]

@@ -19,11 +19,12 @@ from marklab_worker_support.logistic_calibration import clipped_logit, platt_tar
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
+    envelope,
+    exact,
     is_identifier,
     obj,
     require_versions,
     run_worker,
-    validate_backend,
 )
 
 # Rust re-serializes one CSV file of at most 16 MiB with at most 100,000 patient rows. Each CSV
@@ -34,25 +35,14 @@ OPTIMIZER_OPTIONS = {"maxiter": 1_000, "ftol": 1e-14, "gtol": 1e-10}
 
 
 def validate_request(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {"format", "version", "backend", "method", "rows", "bins", "resources"},
-        "request",
+        "marklab.scipy_prediction_calibration_request",
+        ("scipy", versions.SCIPY, lock_digest, worker_digest),
+        backend_path="request.backend",
     )
-    if (
-        request["format"] != "marklab.scipy_prediction_calibration_request"
-        or request["version"] != 1
-        or request["method"] != "platt_logistic"
-    ):
-        raise ContractError("request identity differs")
-    validate_backend(
-        request["backend"],
-        "request.backend",
-        name="scipy",
-        version=versions.SCIPY,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
-    )
+    exact(request["method"], "platt_logistic", "request.method")
     rows = request["rows"]
     if not isinstance(rows, list) or not 16 <= len(rows) <= 100_000:
         raise ContractError("row count differs")

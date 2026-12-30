@@ -3,6 +3,7 @@ pub(crate) use marklab_bayes::protocol::joint_replicated_location_embedding::{
     Sampling, WorkerRequest, WorkerResult,
 };
 
+use super::arbitrary_window_ipp::KernelCubeWorkArgs;
 use clap::builder::TypedValueParser;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -18,7 +19,7 @@ use super::joint_replicated_location_mark::read;
 use super::publish_json;
 use super::worker_identity;
 use super::CliError;
-use super::PosteriorSamplingArgs;
+use super::NutsArgs;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
 use marklab_core::backend::ClaimStatus;
@@ -82,7 +83,7 @@ pub(crate) struct Args {
     #[arg(long)]
     pub(crate) jitter: f64,
     #[command(flatten)]
-    pub(crate) nuts: PosteriorSamplingArgs,
+    pub(crate) nuts: NutsArgs,
     /// Upper bound on patients.
     #[arg(long)]
     pub(crate) maximum_patients: usize,
@@ -104,10 +105,9 @@ pub(crate) struct Args {
     /// Upper bound on nearest node visits.
     #[arg(long)]
     pub(crate) maximum_nearest_node_visits: u64,
-    /// Upper bound on kernel cube work.
-    #[arg(long)]
-    pub(crate) maximum_kernel_cube_work: u64,
-    /// Upper bound on draw observation work.
+    #[command(flatten)]
+    pub(crate) kernel_work: KernelCubeWorkArgs,
+    /// Upper bound on 2 × chains × draws per chain × (location nodes + embedding values).
     #[arg(long)]
     pub(crate) maximum_draw_observation_work: u64,
     /// Upper bound on working bytes.
@@ -280,7 +280,7 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         || location_rows > args.maximum_location_rows
         || embedding_point_count > args.maximum_embedding_points
         || nearest_node_visits > args.maximum_nearest_node_visits
-        || kernel_cube_work > args.maximum_kernel_cube_work
+        || kernel_cube_work > args.kernel_work.maximum_kernel_cube_work
         || draw_observation_work > args.maximum_draw_observation_work
         || estimated_working_bytes > args.maximum_working_bytes
         || !(10..=14).contains(&args.maximum_tree_depth)
@@ -312,7 +312,7 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         nearest_node_visits,
         maximum_nearest_node_visits: args.maximum_nearest_node_visits,
         kernel_cube_work,
-        maximum_kernel_cube_work: args.maximum_kernel_cube_work,
+        maximum_kernel_cube_work: args.kernel_work.maximum_kernel_cube_work,
         draw_observation_work,
         maximum_draw_observation_work: args.maximum_draw_observation_work,
         estimated_working_bytes,

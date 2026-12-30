@@ -1,36 +1,92 @@
-use crate::columnar::parquet::format::{CompressionCodec, Encoding, FileMetaData, PageType, Type};
+use crate::columnar::parquet::format::{
+    ColumnMetaData, CompressionCodec, Encoding, FileMetaData, PageType, Type,
+};
 use crate::columnar::parquet::schema::has_writer_column_orders;
 
 use crate::{
     columnar::{
-        enforce_decoded_budget, enforce_row_group_budget, CellEmbeddingTablePhysicalBindings,
-        ColumnarError, EmbeddingColumnarBudgets, ParquetFailure,
+        embedding_decoded_bytes, enforce_decoded_budget, enforce_row_group_budget,
+        CellEmbeddingTablePhysicalBindings, ColumnarError, EmbeddingColumnarBudgets,
+        ParquetFailure,
     },
     ExpectedCellSet,
 };
 
 use super::super::{
     columns::{validate_application_metadata, validate_row_counts},
-    profile::{embedding_decoded_bytes, metadata_entries, CREATED_BY, ROW_GROUP_ROWS},
+    profile::{metadata_entries, CREATED_BY, PARQUET_MAGIC, PUBLIC_BATCH_ROWS, ROW_GROUP_ROWS},
 };
 use super::{pages::ValidatedPages, parquet_failure, schema::validate_schema};
 
-pub(super) fn validate_file_metadata<F>(
+pub(super) fn validate_file_metadata(
     metadata: &FileMetaData,
     footer_start: usize,
     expected: &ExpectedCellSet,
     dimension: u32,
     bindings: CellEmbeddingTablePhysicalBindings,
     budgets: EmbeddingColumnarBudgets,
-    mut page_validator: F,
-) -> Result<(), ColumnarError>
-where
-    F: FnMut(usize, usize, usize, usize, u32) -> Result<ValidatedPages, ColumnarError>,
-{
+    mut page_validator: impl FnMut(usize, usize, usize, usize) -> Result<ValidatedPages, ColumnarError>,
+) -> Result<(), ColumnarError> {
     let expected_rows = expected.cells().len();
     validate_row_counts(metadata, expected_rows)?;
     validate_schema(&metadata.schema)?;
     validate_application_metadata(metadata, &metadata_entries(bindings))?;
+    let mut string_bytes = [0_usize; 3];
+    validate_cell_row_groups(
+        metadata,
+        footer_start,
+        expected_rows,
+        budgets,
+        |column_index, rows, column| {
+            let (expected_type, expected_path, values_per_row): (_, &[&str], _) = match column_index
+            {
+                0 => (Type::BYTE_ARRAY, &["cell_id"], 1),
+                1 => (
+                    Type::FLOAT,
+                    &["embedding", "list", "element"],
+                    usize::try_from(dimension).map_err(|_| ColumnarError::SizeOverflow)?,
+                ),
+                _ => (Type::BYTE_ARRAY, &["embedding_status"], 1),
+            };
+            let values = rows
+                .checked_mul(values_per_row)
+                .ok_or(ColumnarError::SizeOverflow)?;
+            Ok(column.type_ == expected_type
+                && column.path_in_schema == expected_path
+                && usize::try_from(column.num_values).ok() == Some(values))
+        },
+        |start, end, column_index, _, rows| {
+            let pages = page_validator(start, end, column_index, rows)?;
+            string_bytes[column_index] = string_bytes[column_index]
+                .checked_add(pages.string_payload_bytes)
+                .ok_or(ColumnarError::SizeOverflow)?;
+            Ok(pages.page_count)
+        },
+    )?;
+    let [identifier_bytes, _, status_bytes] = string_bytes;
+    enforce_decoded_budget(
+        embedding_decoded_bytes(
+            expected_rows,
+            dimension,
+            identifier_bytes,
+            status_bytes,
+            PUBLIC_BATCH_ROWS,
+        )?,
+        budgets,
+    )
+}
+
+/// Walks the three-column row groups of the cell table and the row link, reading each chunk's pages
+/// before the next chunk. `matches_column` gets column index, rows and metadata. `validate_pages`
+/// gets chunk start and end, column index, first row and rows, and returns the page count.
+pub(in crate::columnar::parquet) fn validate_cell_row_groups(
+    metadata: &FileMetaData,
+    footer_start: usize,
+    expected_rows: usize,
+    budgets: EmbeddingColumnarBudgets,
+    matches_column: impl Fn(usize, usize, &ColumnMetaData) -> Result<bool, ColumnarError>,
+    mut validate_pages: impl FnMut(usize, usize, usize, usize, usize) -> Result<usize, ColumnarError>,
+) -> Result<(), ColumnarError> {
     if metadata.created_by.as_deref() != Some(CREATED_BY)
         || metadata.encryption_algorithm.is_some()
         || metadata.footer_signing_key_metadata.is_some()
@@ -40,45 +96,26 @@ where
     {
         return Err(parquet_failure(ParquetFailure::InvalidMetadata));
     }
-
     let mut aggregate_rows = 0_usize;
-    let mut identifier_bytes = 0_usize;
-    let mut status_bytes = 0_usize;
-    let mut next_chunk_offset = super::super::profile::PARQUET_MAGIC.len();
-    for (group_index, row_group) in metadata.row_groups.iter().enumerate() {
-        let remaining = expected_rows
+    let mut next_offset = PARQUET_MAGIC.len();
+    for (group_index, group) in metadata.row_groups.iter().enumerate() {
+        let rows = expected_rows
             .checked_sub(aggregate_rows)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        let rows = remaining.min(ROW_GROUP_ROWS);
-        if usize::try_from(row_group.num_rows).ok() != Some(rows)
-            || row_group.columns.len() != 3
-            || row_group.sorting_columns.is_some()
-            || row_group.ordinal != i16::try_from(group_index).ok()
+            .ok_or(ColumnarError::SizeOverflow)?
+            .min(ROW_GROUP_ROWS);
+        if usize::try_from(group.num_rows).ok() != Some(rows)
+            || group.columns.len() != 3
+            || group.sorting_columns.is_some()
+            || group.ordinal != i16::try_from(group_index).ok()
+            || group
+                .file_offset
+                .and_then(|value| usize::try_from(value).ok())
+                != Some(next_offset)
         {
             return Err(parquet_failure(ParquetFailure::InvalidRowGroup));
         }
-        let group_start = row_group
-            .file_offset
-            .and_then(|value| usize::try_from(value).ok())
-            .ok_or_else(|| parquet_failure(ParquetFailure::InvalidRowGroup))?;
-        if group_start != next_chunk_offset {
-            return Err(parquet_failure(ParquetFailure::InvalidRowGroup));
-        }
-        let expected_paths: [&[&str]; 3] = [
-            &["cell_id"],
-            &["embedding", "list", "element"],
-            &["embedding_status"],
-        ];
-        let expected_types = [Type::BYTE_ARRAY, Type::FLOAT, Type::BYTE_ARRAY];
-        let expected_values = [
-            rows,
-            rows.checked_mul(usize::try_from(dimension).map_err(|_| ColumnarError::SizeOverflow)?)
-                .ok_or(ColumnarError::SizeOverflow)?,
-            rows,
-        ];
-        let mut group_compressed_bytes = 0_usize;
-        let mut group_uncompressed_bytes = 0_usize;
-        for (column_index, column) in row_group.columns.iter().enumerate() {
+        let mut group_bytes = 0_usize;
+        for (column_index, column) in group.columns.iter().enumerate() {
             if column.file_path.is_some()
                 || column.file_offset != 0
                 || column.offset_index_offset.is_some()
@@ -94,7 +131,6 @@ where
                 .meta_data
                 .as_ref()
                 .ok_or_else(|| parquet_failure(ParquetFailure::InvalidColumnChunk))?;
-            let expected_path = expected_paths[column_index];
             if column_metadata.codec != CompressionCodec::UNCOMPRESSED {
                 return Err(parquet_failure(ParquetFailure::UnsupportedCompression));
             }
@@ -112,15 +148,7 @@ where
             {
                 return Err(parquet_failure(ParquetFailure::ForbiddenAuxiliaryData));
             }
-            if column_metadata.type_ != expected_types[column_index]
-                || column_metadata.path_in_schema.len() != expected_path.len()
-                || column_metadata
-                    .path_in_schema
-                    .iter()
-                    .map(String::as_str)
-                    .ne(expected_path.iter().copied())
-                || usize::try_from(column_metadata.num_values).ok()
-                    != Some(expected_values[column_index])
+            if !matches_column(column_index, rows, column_metadata)?
                 || column_metadata.total_compressed_size <= 0
                 || column_metadata.total_compressed_size != column_metadata.total_uncompressed_size
                 || column_metadata
@@ -135,75 +163,46 @@ where
             {
                 return Err(parquet_failure(ParquetFailure::InvalidColumnChunk));
             }
-            let data_offset = usize::try_from(column_metadata.data_page_offset)
+            let start = usize::try_from(column_metadata.data_page_offset)
                 .map_err(|_| parquet_failure(ParquetFailure::InvalidColumnChunk))?;
-            let compressed_bytes = usize::try_from(column_metadata.total_compressed_size)
+            let length = usize::try_from(column_metadata.total_compressed_size)
                 .map_err(|_| parquet_failure(ParquetFailure::InvalidColumnChunk))?;
-            let uncompressed_bytes = usize::try_from(column_metadata.total_uncompressed_size)
-                .map_err(|_| parquet_failure(ParquetFailure::InvalidColumnChunk))?;
-            if data_offset != next_chunk_offset {
+            if start != next_offset {
                 return Err(parquet_failure(ParquetFailure::InvalidColumnChunk));
             }
-            next_chunk_offset = data_offset
-                .checked_add(compressed_bytes)
+            next_offset = start
+                .checked_add(length)
                 .ok_or(ColumnarError::SizeOverflow)?;
-            if next_chunk_offset > footer_start {
+            if next_offset > footer_start {
                 return Err(parquet_failure(ParquetFailure::InvalidColumnChunk));
             }
-            let pages = page_validator(
-                data_offset,
-                next_chunk_offset,
-                column_index,
-                rows,
-                dimension,
-            )?;
+            let pages = validate_pages(start, next_offset, column_index, aggregate_rows, rows)?;
             if column_metadata
                 .encoding_stats
                 .as_ref()
-                .is_none_or(|statistics| {
-                    i32::try_from(pages.page_count).ok() != Some(statistics[0].count)
-                })
+                .is_none_or(|statistics| i32::try_from(pages).ok() != Some(statistics[0].count))
             {
                 return Err(parquet_failure(ParquetFailure::InvalidPage));
             }
-            match column_index {
-                0 => {
-                    identifier_bytes = identifier_bytes
-                        .checked_add(pages.string_payload_bytes)
-                        .ok_or(ColumnarError::SizeOverflow)?;
-                }
-                2 => {
-                    status_bytes = status_bytes
-                        .checked_add(pages.string_payload_bytes)
-                        .ok_or(ColumnarError::SizeOverflow)?;
-                }
-                _ => {}
-            }
-            group_compressed_bytes = group_compressed_bytes
-                .checked_add(compressed_bytes)
-                .ok_or(ColumnarError::SizeOverflow)?;
-            group_uncompressed_bytes = group_uncompressed_bytes
-                .checked_add(uncompressed_bytes)
+            group_bytes = group_bytes
+                .checked_add(length)
                 .ok_or(ColumnarError::SizeOverflow)?;
         }
-        if usize::try_from(row_group.total_byte_size).ok() != Some(group_uncompressed_bytes)
-            || row_group
+        if usize::try_from(group.total_byte_size).ok() != Some(group_bytes)
+            || group
                 .total_compressed_size
                 .and_then(|value| usize::try_from(value).ok())
-                != Some(group_compressed_bytes)
+                != Some(group_bytes)
         {
             return Err(parquet_failure(ParquetFailure::InvalidRowGroup));
         }
-        enforce_row_group_budget(group_compressed_bytes, budgets)?;
+        enforce_row_group_budget(group_bytes, budgets)?;
         aggregate_rows = aggregate_rows
             .checked_add(rows)
             .ok_or(ColumnarError::SizeOverflow)?;
     }
-    if aggregate_rows != expected_rows || next_chunk_offset != footer_start {
+    if aggregate_rows != expected_rows || next_offset != footer_start {
         return Err(parquet_failure(ParquetFailure::InvalidRowCount));
     }
-    enforce_decoded_budget(
-        embedding_decoded_bytes(expected_rows, dimension, identifier_bytes, status_bytes)?,
-        budgets,
-    )
+    Ok(())
 }

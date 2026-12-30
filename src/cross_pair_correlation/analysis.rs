@@ -8,7 +8,7 @@ use crate::{
     edge_corrected::{cache_corrections, estimate_cross, EdgeWeighting},
     mark_pair_plan::{build_mark_pair_plan, erl_workspace_bytes, MarkPairPlan},
     marks::{DeclaredScalarPatternInput, MarkTable, ScalarMarkId},
-    pair_correlation::epanechnikov_weight,
+    pair_correlation::{epanechnikov_error, epanechnikov_weight},
     permutation::{envelopes::CurveEvaluation, labels::RandomLabeling},
     scalar_mark::COMPARTMENT_MARK_ID,
     spatial::{PairCorrelationKernel, PairCorrelationPointStatus},
@@ -149,6 +149,17 @@ impl<'a> CrossPairs<'a> {
         })
     }
 
+    fn kernel_error(&self) -> f64 {
+        let pattern = self.input.pattern();
+        let largest_coordinate = pattern
+            .x_um
+            .iter()
+            .chain(&pattern.y_um)
+            .fold(0.0_f64, |largest, value| largest.max(value.abs()));
+        let largest_radius = self.config.radii_um[self.config.radii_um.len() - 1];
+        epanechnikov_error(largest_radius, largest_coordinate, self.config.bandwidth_um)
+    }
+
     fn infer<P>(
         &self,
         estimated_storage_bytes: usize,
@@ -218,6 +229,7 @@ impl<'a> CrossPairs<'a> {
             config,
         )?;
         let area = self.window.area_um2();
+        let kernel_error = self.kernel_error();
         self.infer(
             retained,
             maximum_retained_bytes,
@@ -235,11 +247,11 @@ impl<'a> CrossPairs<'a> {
                 // Both levels are present by construction and shuffling preserves their counts.
                 for (index, &radius_um) in config.radii_um.iter().enumerate() {
                     let count = work.counts[index];
-                    let cross_g = area * work.weighted_sums[index]
-                        / (std::f64::consts::TAU
-                            * radius_um
-                            * self.source_count as f64
-                            * self.target_count as f64);
+                    let normalization = std::f64::consts::TAU
+                        * radius_um
+                        * self.source_count as f64
+                        * self.target_count as f64;
+                    let cross_g = area * work.weighted_sums[index] / normalization;
                     if !cross_g.is_finite() {
                         return Err(dependency(format!(
                             "{} cross-g normalization is non-finite",
@@ -248,6 +260,12 @@ impl<'a> CrossPairs<'a> {
                     }
                     curve.values.push(cross_g);
                     curve.eligible.push(true);
+                    // The edge weights are the same in every relabeling. Kernel weights round
+                    // before they multiply them, and each addition rounds a partial sum.
+                    curve.rounding.push(
+                        area * kernel_error * work.unit_sums[index] / normalization
+                            + (count as f64 + 8.0) * f64::EPSILON * cross_g,
+                    );
                     curve.points.push(make_point(CorrectedPoint {
                         radius_um,
                         status: if count > 0 {
@@ -326,6 +344,7 @@ fn evaluate_border(
             }
         }
     }
+    let kernel_error = comparison.kernel_error();
     let mut curve = CurveEvaluation::try_with_capacity(config.radii_um.len())
         .map_err(|_| CategoricalCrossPairCorrelationError::AllocationFailed)?;
     for index in 0..config.radii_um.len() {
@@ -336,20 +355,23 @@ fn evaluate_border(
         } else {
             PairCorrelationPointStatus::Available
         };
-        let cross_g = (centers[index] > 0 && comparison.target_count > 0).then(|| {
-            area_um2 * sums[index]
-                / (2.0
-                    * std::f64::consts::PI
-                    * config.radii_um[index]
-                    * centers[index] as f64
-                    * comparison.target_count as f64)
-        });
+        let normalization = 2.0
+            * std::f64::consts::PI
+            * config.radii_um[index]
+            * centers[index] as f64
+            * comparison.target_count as f64;
+        let cross_g = (centers[index] > 0 && comparison.target_count > 0)
+            .then(|| area_um2 * sums[index] / normalization);
         if cross_g.is_some_and(|value| !value.is_finite()) {
             return Err(CategoricalCrossPairCorrelationError::Dependency(
                 "cross-g normalization is non-finite".into(),
             ));
         }
         curve.values.push(cross_g.unwrap_or(0.0));
+        curve.rounding.push(cross_g.map_or(0.0, |value| {
+            area_um2 * kernel_error * pairs[index] as f64 / normalization
+                + 4.0 * f64::EPSILON * value
+        }));
         curve.eligible.push(cross_g.is_some());
         curve.points.push(CategoricalCrossPairCorrelationPoint {
             radius_um: config.radii_um[index],

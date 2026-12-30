@@ -13,12 +13,13 @@ use super::super::{
     EmbeddingColumnarBudgets,
 };
 use super::{
-    physical::{decode_footer, read_footer, read_record_batch_block, validate_schema_message},
+    physical::{
+        checked_range, decode_footer, read_footer, traverse_record_batches, validate_schema_message,
+    },
     preflight::{validate_record_batch_message, CellEmbeddingArrowPreflight},
     profile::{
         arrow_failure, component_bytes, embedding_schema, enforce_decoded_budget,
-        validate_flatbuffer_schema, validate_shape, EOS_BYTES, MAXIMUM_MESSAGE_BYTES,
-        METADATA_KEYS, RECORD_BATCH_ROWS,
+        validate_flatbuffer_schema, validate_shape, EOS_BYTES, METADATA_KEYS, RECORD_BATCH_ROWS,
     },
 };
 
@@ -83,82 +84,44 @@ pub(super) fn preflight_cell_embedding_table_arrow_reader<R: Read + Seek + ?Size
         return Err(arrow_failure(ArrowIpcFailure::InvalidRowCount));
     }
 
-    let footer_retained = footer_length
-        .checked_mul(2)
-        .and_then(|value| value.checked_add(MAXIMUM_MESSAGE_BYTES))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let mut retained_required = footer_retained;
-    let mut next_offset = schema_end;
-    let mut aggregate_rows = 0_usize;
-    let mut decoded_bytes = 0_u64;
-    let mut maximum_batch_decoded_bytes = 0_u64;
-    for (batch_index, block) in record_batches.iter().enumerate() {
-        let physical = read_record_batch_block(
-            reader,
-            file_len,
-            footer_start,
-            footer_length,
-            next_offset,
-            block.offset(),
-            block.metaDataLength(),
-            block.bodyLength(),
-            budgets,
-        )?;
-        retained_required = retained_required.max(physical.retained_preflight_bytes);
-        let (message_bytes, body_bytes) = physical.message_and_body();
-        let batch_start = batch_index
-            .checked_mul(RECORD_BATCH_ROWS)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        let expected_rows = expected
-            .cells()
-            .len()
-            .saturating_sub(batch_start)
-            .min(RECORD_BATCH_ROWS);
-        let batch_end = batch_start
-            .checked_add(expected_rows)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        let expected_cells = expected
-            .cells()
-            .get(batch_start..batch_end)
-            .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidRowCount))?;
-        let decoded_before = decoded_bytes;
-        validate_record_batch_message(
-            message_bytes,
-            body_bytes,
-            block.bodyLength(),
-            expected_rows,
-            expected_cells,
-            dimension,
-            &mut decoded_bytes,
-        )?;
-        maximum_batch_decoded_bytes = maximum_batch_decoded_bytes.max(
-            decoded_bytes
-                .checked_sub(decoded_before)
-                .ok_or(ColumnarError::SizeOverflow)?,
-        );
-        aggregate_rows = aggregate_rows
-            .checked_add(expected_rows)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        next_offset = physical.end;
-    }
-    if next_offset != footer_start - EOS_BYTES || aggregate_rows != expected.cells().len() {
+    let traversal = traverse_record_batches(
+        reader,
+        file_len,
+        footer_start,
+        footer_length,
+        schema_end,
+        record_batches.iter(),
+        expected.cells().len(),
+        budgets,
+        |message, body, declared_body_length, start, rows| {
+            let expected_cells = expected
+                .cells()
+                .get(checked_range(start, rows)?)
+                .ok_or_else(|| arrow_failure(ArrowIpcFailure::InvalidRowCount))?;
+            validate_record_batch_message(
+                message,
+                body,
+                declared_body_length,
+                expected_cells,
+                dimension,
+            )
+        },
+    )?;
+    if traversal.end_offset != footer_start - EOS_BYTES
+        || traversal.row_count != expected.cells().len()
+    {
         return Err(arrow_failure(ArrowIpcFailure::InvalidRowCount));
     }
-    if decoded_bytes > budgets.maximum_decoded_bytes() {
-        return Err(ColumnarError::DecodedByteBudgetExceeded {
-            required: decoded_bytes,
-            maximum: budgets.maximum_decoded_bytes(),
-        });
-    }
-
+    enforce_decoded_budget(traversal.decoded_bytes, budgets)?;
     Ok(CellEmbeddingArrowPreflight::new(
-        u64::try_from(aggregate_rows).map_err(|_| ColumnarError::SizeOverflow)?,
+        u64::try_from(traversal.row_count).map_err(|_| ColumnarError::SizeOverflow)?,
         dimension,
         u32::try_from(record_batch_count).map_err(|_| ColumnarError::SizeOverflow)?,
         encoded_byte_len,
         content_digest,
-        retained_required,
-        usize::try_from(maximum_batch_decoded_bytes).map_err(|_| ColumnarError::SizeOverflow)?,
+        traversal.retained_preflight_bytes,
+        usize::try_from(traversal.maximum_batch_decoded_bytes)
+            .map_err(|_| ColumnarError::SizeOverflow)?,
     ))
 }
 

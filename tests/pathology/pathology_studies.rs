@@ -563,6 +563,33 @@ fn scan_strata_support_holes_resource_limits_and_cli() {
 }
 
 #[test]
+fn scan_figure_draws_the_tissue_of_every_admitted_window_form() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut input = scan_recipe();
+    input["design"]["permutations"] = json!(19);
+    let geometry = input["study"]["slides"][0]["window"].clone();
+    let feature = json!({"type":"Feature","properties":{},"geometry":geometry});
+    let collection = json!({"type":"FeatureCollection","features":[feature]});
+    for (name, window) in [
+        ("geometry", geometry),
+        ("feature", feature),
+        ("collection", collection),
+    ] {
+        input["study"]["slides"][0]["window"] = window;
+        let result =
+            marklab::pathology::analyze_pathology_scan(&serde_json::to_vec(&input).unwrap())
+                .unwrap();
+        let output = directory.path().join(name);
+        marklab::pathology::publish_pathology_scan(&result, &output).unwrap();
+        let figure = std::fs::read_to_string(output.join("slide-000-scan.svg")).unwrap();
+        assert!(
+            figure.contains(r#"<path d="M0 0 L1000 0 L1000 1000 L0 1000 L0 0 Z""#),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn shipped_example_recipes_run_with_reduced_resampling() {
     let example = |name: &str| -> Value {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -136,12 +136,25 @@ pub fn analyze_nearest_space_pattern(
         j_eligible.fill(false);
     }
 
+    let exact_ratios = vec![0.0; config.radii_um.len()];
+    // F and G round once, and their complements once more, before J divides them.
+    let mut j_rounding: Vec<f64> = exact_ratios.clone();
+    for (f, j) in
+        std::iter::once((&observed.f, &observed.j)).chain(simulated_f.iter().zip(&simulated_j))
+    {
+        for (point, error) in j_rounding.iter_mut().enumerate() {
+            if j_eligible[point] {
+                *error = error.max(2.0 * f64::EPSILON * (1.0 + j[point]) / (1.0 - f[point]));
+            }
+        }
+    }
     let f_inference = attach_envelope(
         &mut observed.points,
         CurveComponent::F,
         &observed.f,
         &simulated_f,
         &f_eligible,
+        &exact_ratios,
         config.alpha,
     )?;
     let g_inference = attach_envelope(
@@ -150,6 +163,7 @@ pub fn analyze_nearest_space_pattern(
         &observed.g,
         &simulated_g,
         &g_eligible,
+        &exact_ratios,
         config.alpha,
     )?;
     let j_inference = attach_envelope(
@@ -158,6 +172,7 @@ pub fn analyze_nearest_space_pattern(
         &observed.j,
         &simulated_j,
         &j_eligible,
+        &j_rounding,
         config.alpha,
     )?;
     let inference = NearestSpaceInferenceSummary {
@@ -376,13 +391,14 @@ fn attach_envelope(
     observed: &[f64],
     simulations: &[Vec<f64>],
     eligible: &[bool],
+    rounding: &[f64],
     alpha: f64,
 ) -> Result<Option<NearestSpaceComponentInference>, NearestSpaceError> {
     if simulations.is_empty() || !eligible.iter().any(|value| *value) {
         return Ok(None);
     }
     let envelope =
-        GlobalEnvelope::from_curves_with_eligibility(observed, simulations, alpha, eligible)
+        GlobalEnvelope::from_curves_with_rounding(observed, simulations, alpha, eligible, rounding)
             .map_err(|error| NearestSpaceError::Inference {
                 reason: error.to_string(),
             })?;

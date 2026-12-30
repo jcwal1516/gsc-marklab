@@ -4,49 +4,36 @@ use clap::Args;
 use marklab_bayes::{
     sha256_hex, GaussianCrossedNestedHierarchySpec, GaussianCrossedNestedHierarchyWorkerRequest,
     GaussianCrossedNestedInputIdentity, GaussianCrossedNestedObservation,
-    GaussianCrossedNestedWorkerResult, NutsSamplingSpec,
+    GaussianCrossedNestedWorkerResult,
 };
 use serde::Deserialize;
 
 use super::worker_identity;
 use super::Prepared;
-use super::{publish_json, CliError};
+use super::{publish_json, CliError, NutsArgs};
 
 #[derive(Debug, Args)]
 pub(crate) struct Options {
     /// CSV with patient_id, slide_id, roi_id, batch_id, cohort_id, exposure and outcome columns.
     #[arg(long)]
-    input: PathBuf,
+    pub(crate) input: PathBuf,
     /// Prior scale for intercept.
     #[arg(long)]
-    intercept_prior_sd: f64,
+    pub(crate) intercept_prior_sd: f64,
     /// Prior scale for slope.
     #[arg(long)]
-    slope_prior_sd: f64,
+    pub(crate) slope_prior_sd: f64,
     /// Half-normal prior scale for every component SD, including residual SD.
     #[arg(long)]
-    component_prior_sd: f64,
-    /// Number of independent posterior sampling chains.
-    #[arg(long)]
-    chains: u32,
-    /// Warmup iterations per posterior sampling chain.
-    #[arg(long)]
-    tune: u32,
-    /// Posterior draws retained per chain after warmup.
-    #[arg(long)]
-    draws: u32,
-    /// Target NUTS acceptance probability.
-    #[arg(long)]
-    target_accept: f64,
-    /// Random seed for reproducible simulation or inference.
-    #[arg(long)]
-    seed: u64,
+    pub(crate) component_prior_sd: f64,
+    #[command(flatten)]
+    pub(crate) nuts: NutsArgs,
     /// Maximum worker execution time in seconds.
     #[arg(long)]
-    timeout_seconds: u64,
+    pub(crate) timeout_seconds: u64,
     /// Destination for the analysis output.
     #[arg(long)]
-    out: PathBuf,
+    pub(crate) out: PathBuf,
 }
 
 #[derive(Debug, Deserialize)]
@@ -61,44 +48,11 @@ struct ObservationRow {
     outcome: f64,
 }
 
-pub(super) fn run_command(options: Options) -> Result<(), CliError> {
-    run(
-        options.input,
-        options.intercept_prior_sd,
-        options.slope_prior_sd,
-        options.component_prior_sd,
-        NutsSamplingSpec {
-            chains: options.chains,
-            tune_per_chain: options.tune,
-            draws_per_chain: options.draws,
-            target_accept: options.target_accept,
-            seed: options.seed,
-        },
-        options.timeout_seconds,
-        options.out,
-    )
-}
-
-pub(super) fn run(
-    input_path: PathBuf,
-    intercept_prior_sd: f64,
-    slope_prior_sd: f64,
-    component_prior_sd: f64,
-    sampling: NutsSamplingSpec,
-    timeout_seconds: u64,
-    output_path: PathBuf,
-) -> Result<(), CliError> {
-    let prepared = prepare(
-        input_path,
-        intercept_prior_sd,
-        slope_prior_sd,
-        component_prior_sd,
-        sampling,
-        timeout_seconds,
-    )?;
+pub(super) fn run(options: Options) -> Result<(), CliError> {
+    let prepared = prepare(&options)?;
     let result = execute(&prepared)?;
     publish_json(
-        &output_path,
+        &options.out,
         &result.into_fit(prepared.request, prepared.input_identity),
     )
 }
@@ -109,32 +63,27 @@ pub(crate) type PreparedGaussianCrossedNestedHierarchy =
     Prepared<GaussianCrossedNestedHierarchyWorkerRequest, GaussianCrossedNestedInputIdentity>;
 
 pub(crate) fn prepare(
-    input_path: PathBuf,
-    intercept_prior_sd: f64,
-    slope_prior_sd: f64,
-    component_prior_sd: f64,
-    sampling: NutsSamplingSpec,
-    timeout_seconds: u64,
+    options: &Options,
 ) -> Result<PreparedGaussianCrossedNestedHierarchy, CliError> {
-    let observations = read_observations(&input_path)?;
+    let observations = read_observations(&options.input)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
     let identity = worker_identity(repository, WORKER)?;
     let request = GaussianCrossedNestedHierarchyWorkerRequest::new(
         GaussianCrossedNestedHierarchySpec {
-            intercept_prior_sd,
-            slope_prior_sd,
-            component_prior_sd,
+            intercept_prior_sd: options.intercept_prior_sd,
+            slope_prior_sd: options.slope_prior_sd,
+            component_prior_sd: options.component_prior_sd,
             observations,
         },
-        sampling,
+        options.nuts.spec(),
         identity.environment_lock_sha256,
         identity.worker_sha256,
-        timeout_seconds,
+        options.timeout_seconds,
     )?;
     let counts = request.counts();
     let observation_bytes = serde_json::to_vec(&request.observations)?;
     let input_identity = GaussianCrossedNestedInputIdentity {
-        path: input_path.display().to_string(),
+        path: options.input.display().to_string(),
         patients: counts.patients,
         slides: counts.slides,
         rois: counts.rois,
@@ -143,7 +92,7 @@ pub(crate) fn prepare(
         observations: counts.observations,
         observation_data_sha256: sha256_hex(&observation_bytes),
     };
-    Prepared::new(request, input_identity, timeout_seconds)
+    Prepared::new(request, input_identity, options.timeout_seconds)
 }
 
 pub(crate) fn execute(

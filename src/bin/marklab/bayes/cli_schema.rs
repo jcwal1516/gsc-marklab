@@ -53,10 +53,10 @@ pub(crate) fn execute(command: BayesCommand) -> marklab::Result<()> {
 #[derive(Debug, Args)]
 pub(crate) struct Fit<M: Args> {
     #[command(flatten)]
-    pub(super) model: M,
+    pub(crate) model: M,
     /// Destination for the analysis output.
     #[arg(long)]
-    pub(super) out: PathBuf,
+    pub(crate) out: PathBuf,
 }
 
 #[derive(Debug, Args)]

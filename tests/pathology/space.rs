@@ -365,6 +365,40 @@ fn trans_ranks_ensembles_that_separate_groups() {
 }
 
 #[test]
+fn a_factor_with_one_level_has_a_degenerate_null() {
+    let mut specimens = trans_specimens();
+    for specimen in specimens.as_array_mut().unwrap() {
+        specimen["groups"] = json!({"cohort": "A"});
+    }
+    let parameters = SpaceTransParameters {
+        depth: 2,
+        bootstraps: 200,
+        ..SpaceTransParameters::default()
+    };
+    let result = space_trans(&cis_input(specimens, 200), &parameters).unwrap();
+    assert_eq!(result.factors.len(), 1);
+    // One community holds every edge: modularity is total/total - (total/total)^2 = 0 for the
+    // observed and every shuffled network, so all 200 shuffles tie with the observation.
+    for ensemble in &result.radii[0].ensembles {
+        let statistic = &ensemble.factors[0];
+        assert_eq!(statistic.status, SpaceNullStatus::DegenerateNull);
+        assert_eq!(
+            [
+                statistic.trans_mi,
+                statistic.null_mean,
+                statistic.null_sd,
+                statistic.z_score,
+                statistic.p_value_normal,
+                statistic.p_adjust_bh,
+                statistic.p_value_monte_carlo,
+            ],
+            [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 1.0],
+            "{ensemble:?}"
+        );
+    }
+}
+
+#[test]
 fn dist_reports_census_values_and_their_smoothed_joint_distribution() {
     let input = cis_input(json!([grid_specimen("stripes", 40, 8)]), 200);
     let parameters = |variables: &[&str], bins, randomized| SpaceDistParameters {
@@ -907,6 +941,8 @@ fn diversity_matches_r_alpha_and_beta_diversity() {
             ("z", 0, vec![0.0, 0.0], 0.0, false)
         ]
     );
+    // `==` accepts the -0 that a one-class sum gives, and the JSON would print it.
+    assert!(specimen.parents[1].alpha_bits.is_sign_positive());
 
     // R: the scalar images s1 and s2 within zones 1,1,1,2,2,0 of three.
     let input = row_input(json!([0.0, 0.0, 0.0, 1.0, 1.0, null]));
@@ -1182,6 +1218,27 @@ fn file_backed_recipe_slides_census_like_the_same_cells_inline() {
         census("file-backed", &file_backed),
         census("inline", &inline)
     );
+
+    // The tables are unreadable here, so only a check made before reading them can report the
+    // specimen limit.
+    let mut unread = file_backed;
+    for slide in 0..2 {
+        unread["slides"][slide]["cells"]["path"] = "absent.csv".into();
+    }
+    std::fs::write(directory.path().join("unread.json"), unread.to_string()).unwrap();
+    let request = directory.path().join("unread-request.json");
+    let body = json!({
+        "format": "marklab.space_request", "version": 1,
+        "source": {"kind": "multiplex_study_recipe", "path": "unread.json"},
+        "objects": ["cell_type"],
+        "census": {"radii_um": [1.5], "sample_size": [2], "seed": 5},
+        "limits": {"maximum_specimens": 11}
+    });
+    std::fs::write(&request, body.to_string()).unwrap();
+    assert!(matches!(
+        load_space_input(&request),
+        Err(SpaceError::Resource(message)) if message.contains("12 specimens")
+    ));
 }
 
 #[test]

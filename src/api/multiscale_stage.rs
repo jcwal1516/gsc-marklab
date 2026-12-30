@@ -1,33 +1,33 @@
 use crate::{
-    api::{finite_option, qc_pipeline::permutation_labels},
+    api::{finite_option, max_scale_um, qc_pipeline::permutation_labels},
     common::seeds::SeedEndpoint,
     config::AnalysisConfig,
     data::Pattern,
     errors::{MarklabError, Result},
-    geom::length_scales::{
-        analysis_effective_length_um, maximum_interpretable_scale_for_points_um,
+    inference::scalar_pvalues::{
+        permutation_p_value, permutation_p_value_with_rounding, PermutationTestSpec, Rounded, Tail,
     },
-    inference::scalar_pvalues::{permutation_p_value, Tail},
     multiscale_residual::{
-        energy::relative_scale_energies_from_field,
+        energy::{relative_scale_energies_from_field, RelativeScaleEnergies},
         territories::{ResidualTerritoryCandidate, ResidualTerritoryPlan},
     },
     output::{
         AnalysisSection, FunctionalSummary, ResidualTerritory, ScaleEnergyBand, ScaleEnergyPoint,
     },
     periodogram::raster::RasterAssignmentPlan,
-    permutation::envelopes::GlobalEnvelope,
+    permutation::{envelopes::GlobalEnvelope, stratified::StratifiedPermutationPlan},
 };
 
 pub(super) fn scale_energy_with_envelope(
     config: &AnalysisConfig,
     pattern: &Pattern,
+    strata: Option<&StratifiedPermutationPlan>,
     raster_plan: &RasterAssignmentPlan,
     local_difference_energy_fraction: f64,
     residual_energy_fraction: f64,
     block_mean_variance_fraction: f64,
 ) -> Result<(Vec<ScaleEnergyPoint>, AnalysisSection<FunctionalSummary>)> {
-    let observed_values = vec![
+    let observed_values = [
         local_difference_energy_fraction,
         residual_energy_fraction,
         block_mean_variance_fraction,
@@ -37,21 +37,15 @@ pub(super) fn scale_energy_with_envelope(
             "observed scale-energy curve contains a non-finite value".into(),
         ));
     }
-    let permutation_curves =
-        scale_energy_permutation_curves(config, pattern, raster_plan, observed_values.len())?;
-    let max_scale_um = maximum_interpretable_scale_for_points_um(
-        pattern.window.analysis_effective_length_um,
-        &pattern.x_um,
-        &pattern.y_um,
-        config.validation.largest_interpretable_scale_fraction,
-    )
-    .unwrap_or(0.0);
-    let analysis_effective_length_um = analysis_effective_length_um(
-        pattern.window.analysis_effective_length_um,
-        &pattern.x_um,
-        &pattern.y_um,
-    )
-    .unwrap_or(0.0);
+    let permutation_curves = scale_energy_permutation_curves(
+        config,
+        pattern,
+        strata,
+        raster_plan,
+        observed_values.len(),
+    )?;
+    let max_scale_um = max_scale_um(config, pattern);
+    let effective_length_um = pattern.effective_length_um().unwrap_or(0.0);
     let bands = [
         (
             ScaleEnergyBand::LocalDifference,
@@ -63,7 +57,7 @@ pub(super) fn scale_energy_with_envelope(
         ),
         (
             ScaleEnergyBand::BlockMean,
-            analysis_effective_length_um.max(1.0) / 4.0,
+            effective_length_um.max(1.0) / 4.0,
         ),
     ];
     let eligibility = bands
@@ -72,12 +66,33 @@ pub(super) fn scale_energy_with_envelope(
         .collect::<Vec<_>>();
     let envelope = match permutation_curves {
         _ if !eligibility.iter().any(|eligible| *eligible) => None,
-        Some(permutation_curves) => Some(GlobalEnvelope::from_curves_with_eligibility(
-            &observed_values,
-            &permutation_curves,
-            config.inference.family_wise_alpha,
-            &eligibility,
-        )?),
+        Some((curves, exact_curves)) => {
+            let mut raster = Vec::with_capacity(raster_plan.pixel_count());
+            let exact_observed = exact_scale_energies(raster_plan, &pattern.mark, &mut raster)
+                .map(energy_curve)
+                .ok_or_else(|| MarklabError::Compute("scale-energy raster is empty".into()))?;
+            let rounding = scale_energy_error(raster_plan);
+            let mut envelope = GlobalEnvelope::from_curves_with_rounding(
+                &exact_observed,
+                &exact_curves,
+                config.inference.family_wise_alpha,
+                &eligibility,
+                &observed_values.map(|_| rounding),
+            )?;
+            // Report the bounds as the single-precision raster gives them, like the fractions.
+            for bounds in [&mut envelope.lower, &mut envelope.upper] {
+                for (index, bound) in bounds.iter_mut().enumerate() {
+                    if (*bound - exact_observed[index]).abs() <= 2.0 * rounding {
+                        *bound = observed_values[index];
+                    } else if let Some(curve) =
+                        exact_curves.iter().position(|curve| curve[index] == *bound)
+                    {
+                        *bound = curves[curve][index];
+                    }
+                }
+            }
+            Some(envelope)
+        }
         None => None,
     };
     let summary = envelope.as_ref().map_or_else(
@@ -117,20 +132,32 @@ pub(super) fn scale_energy_with_envelope(
     Ok((points, summary))
 }
 
+type ScaleEnergyCurves = Vec<Vec<f64>>;
+
+/// Permuted curves as reported, and the same curves without single-precision rounding.
 fn scale_energy_permutation_curves(
     config: &AnalysisConfig,
     pattern: &Pattern,
+    strata: Option<&StratifiedPermutationPlan>,
     raster_plan: &RasterAssignmentPlan,
     expected_len: usize,
-) -> Result<Option<Vec<Vec<f64>>>> {
+) -> Result<Option<(ScaleEnergyCurves, ScaleEnergyCurves)>> {
     if config.permutation.b == 0 || pattern.n_marked() == 0 || pattern.n_unmarked() == 0 {
         return Ok(None);
     }
 
     let mut curves = Vec::with_capacity(config.permutation.b);
+    let mut exact_curves = Vec::with_capacity(config.permutation.b);
     let mut raster = Vec::with_capacity(raster_plan.pixel_count());
+    let mut exact_raster = Vec::with_capacity(raster_plan.pixel_count());
     for perm_index in 0..config.permutation.b {
-        let labels = permutation_labels(config, pattern, perm_index, SeedEndpoint::ScaleEnergy)?;
+        let labels = permutation_labels(
+            config,
+            pattern,
+            strata,
+            perm_index,
+            SeedEndpoint::ScaleEnergy,
+        )?;
         if raster_plan
             .fill_centered_binary_marks(&labels, &mut raster)
             .is_none()
@@ -138,26 +165,35 @@ fn scale_energy_permutation_curves(
             return Ok(None);
         }
         let spec = raster_plan.spec();
-        let Some(energies) = relative_scale_energies_from_field(&raster, spec.width, spec.height)
+        let Some(curve) = relative_scale_energies_from_field(&raster, spec.width, spec.height)
+            .map(energy_curve)
+            .filter(|curve| {
+                curve.len() == expected_len && curve.iter().all(|value| value.is_finite())
+            })
         else {
             return Ok(None);
         };
-        let curve = vec![
-            energies.local_difference,
-            energies.residual,
-            energies.block_mean,
-        ];
-        if curve.len() != expected_len || curve.iter().any(|value| !value.is_finite()) {
+        let Some(exact) = exact_scale_energies(raster_plan, &labels, &mut exact_raster) else {
             return Ok(None);
-        }
+        };
         curves.push(curve);
+        exact_curves.push(energy_curve(exact));
     }
-    Ok(Some(curves))
+    Ok(Some((curves, exact_curves)))
+}
+
+fn energy_curve(energies: RelativeScaleEnergies) -> Vec<f64> {
+    vec![
+        energies.local_difference,
+        energies.residual,
+        energies.block_mean,
+    ]
 }
 
 pub(super) fn multiscale_residual_scalar_p_values(
     config: &AnalysisConfig,
     pattern: &Pattern,
+    strata: Option<&StratifiedPermutationPlan>,
     raster_plan: &RasterAssignmentPlan,
     territory_plan: Option<&ResidualTerritoryPlan>,
     observed_block_mean_variance_fraction: f64,
@@ -182,20 +218,9 @@ pub(super) fn multiscale_residual_scalar_p_values(
         ));
     }
 
-    let max_scale_um = maximum_interpretable_scale_for_points_um(
-        pattern.window.analysis_effective_length_um,
-        &pattern.x_um,
-        &pattern.y_um,
-        config.validation.largest_interpretable_scale_fraction,
-    )
-    .unwrap_or(0.0);
-    let analysis_effective_length_um = analysis_effective_length_um(
-        pattern.window.analysis_effective_length_um,
-        &pattern.x_um,
-        &pattern.y_um,
-    )
-    .unwrap_or(0.0);
-    let block_mean_scale_um = analysis_effective_length_um.max(1.0) / 4.0;
+    let max_scale_um = max_scale_um(config, pattern);
+    let effective_length_um = pattern.effective_length_um().unwrap_or(0.0);
+    let block_mean_scale_um = effective_length_um.max(1.0) / 4.0;
     let block_mean_eligible = block_mean_scale_um <= max_scale_um;
     let territory_eligible = pattern.window.d_nn_mean_um.max(1.0) <= max_scale_um;
 
@@ -204,15 +229,23 @@ pub(super) fn multiscale_residual_scalar_p_values(
     let mut territory_null = (config.multiscale_residual.territory_detection && territory_eligible)
         .then(|| Vec::with_capacity(config.permutation.b));
     let mut raster = Vec::with_capacity(raster_plan.pixel_count());
+    let error = scale_energy_error(raster_plan);
+    let mut block_mean = |marks: &[u8]| {
+        exact_scale_energies(raster_plan, marks, &mut raster).map(|energies| Rounded {
+            value: energies.block_mean,
+            error,
+        })
+    };
     for permutation_index in 0..config.permutation.b {
         let labels = permutation_labels(
             config,
             pattern,
+            strata,
             permutation_index,
             SeedEndpoint::ResidualTerritory,
         )?;
         if block_mean_null_complete {
-            match block_mean_variance_fraction_for_marks(raster_plan, &labels, &mut raster) {
+            match block_mean(&labels) {
                 Some(block_mean_fraction) => block_mean_null
                     .as_mut()
                     .expect("eligible block-mean endpoint has null storage")
@@ -259,11 +292,15 @@ pub(super) fn multiscale_residual_scalar_p_values(
             ),
         }
     } else if let Some(block_mean_null) = block_mean_null {
-        AnalysisSection::available(permutation_p_value(
-            observed_block_mean_variance_fraction,
+        let observed = block_mean(&pattern.mark)
+            .filter(|_| observed_block_mean_variance_fraction.is_finite())
+            .ok_or_else(|| {
+                MarklabError::Compute("observed block-mean fraction is undefined".into())
+            })?;
+        AnalysisSection::available(permutation_p_value_with_rounding(
+            observed,
             &block_mean_null,
-            Tail::OneSidedHigh,
-            config.inference.family_wise_alpha,
+            PermutationTestSpec::for_alpha(Tail::OneSidedHigh, config.inference.family_wise_alpha)?,
         )?)
     } else {
         unavailable()
@@ -275,16 +312,22 @@ pub(super) fn multiscale_residual_scalar_p_values(
     ))
 }
 
-fn block_mean_variance_fraction_for_marks(
+/// Energies of the whole-number raster. Fractions do not depend on its scale, so relabelings that
+/// tie in exact arithmetic differ only by `scale_energy_error`.
+fn exact_scale_energies(
     raster_plan: &RasterAssignmentPlan,
     marks: &[u8],
-    raster: &mut Vec<f32>,
-) -> Option<f64> {
-    raster_plan.fill_centered_binary_marks(marks, raster)?;
+    raster: &mut Vec<f64>,
+) -> Option<RelativeScaleEnergies> {
+    raster_plan.fill_centered_counts(marks, raster)?;
     let spec = raster_plan.spec();
     relative_scale_energies_from_field(raster, spec.width, spec.height)
-        .map(|energies| energies.block_mean)
-        .filter(|value| value.is_finite())
+}
+
+/// Each energy adds one square for each pixel or pair of neighbors, and a fraction moves by at
+/// most the relative errors of the two energies it divides.
+fn scale_energy_error(raster_plan: &RasterAssignmentPlan) -> f64 {
+    8.0 * (raster_plan.pixel_count() as f64 + 8.0) * f64::EPSILON
 }
 
 pub(super) fn territories_for(
@@ -297,13 +340,7 @@ pub(super) fn territories_for(
         return Ok(Vec::new());
     }
 
-    let max_scale_um = maximum_interpretable_scale_for_points_um(
-        pattern.window.analysis_effective_length_um,
-        &pattern.x_um,
-        &pattern.y_um,
-        config.validation.largest_interpretable_scale_fraction,
-    )
-    .unwrap_or(0.0);
+    let max_scale_um = max_scale_um(config, pattern);
     Ok(plan
         .detect_for_marks(pattern, marks, config.multiscale_residual.min_territory_z)?
         .into_iter()

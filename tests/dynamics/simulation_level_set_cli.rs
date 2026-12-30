@@ -52,6 +52,97 @@ fn constant_speed_translates_a_planar_interface_exactly() {
 }
 
 #[test]
+fn curvature_shrinks_a_circle_by_twice_the_weight_per_unit_time() {
+    // Curvature flow keeps a circle circular, with radius^2 = 10^2 - 2 * weight * time. The
+    // scheme is second order, so a quarter of the larger cell area bounds the error at each grid.
+    let weight = 1.5;
+    for (spacing_x, spacing_y, time_step) in [(1.0, 0.5, 0.03), (0.5, 0.5, 0.02)] {
+        let nodes = |spacing: f64| (28.0 / spacing) as usize + 1;
+        let (nx, ny) = (nodes(spacing_x), nodes(spacing_y));
+        let initial = (0..nx * ny)
+            .map(|index| {
+                let dx = (index % nx) as f64 * spacing_x - 14.0;
+                let dy = (index / nx) as f64 * spacing_y - 14.0;
+                dx.hypot(dy) - 10.0
+            })
+            .collect::<Vec<_>>();
+        let input = serde_json::json!({
+            "grid_x": nx,
+            "grid_y": ny,
+            "spacing_x_um": spacing_x,
+            "spacing_y_um": spacing_y,
+            "initial_phi_row_major": initial,
+            "normal_speed_um_per_time_row_major": vec![0.0; nx * ny],
+            "curvature_weight_um2_per_time": weight
+        });
+        for time in [4.0, 16.0, 28.0, 36.0] {
+            let result = run(
+                &format!(
+                    "simulate evolve-interface --final-time {time} --time-step {time_step} \
+                     --reinitialize-every-steps 0 --record-every-steps 10000 \
+                     --maximum-cell-steps 10000000 --maximum-reinitialization-distance-visits 1"
+                ),
+                input.to_string(),
+            );
+            let phi = result["final_state"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["phi"].as_f64().unwrap())
+                .collect::<Vec<_>>();
+            let squared_radius = 100.0 - 2.0 * weight * time;
+            if squared_radius < 0.0 {
+                assert!(
+                    phi.iter().all(|value| *value > 0.0),
+                    "the disc has vanished"
+                );
+                continue;
+            }
+            let center = ny / 2 * nx + nx / 2;
+            for (stride, count, spacing) in [(1, nx / 2, spacing_x), (nx, ny / 2, spacing_y)] {
+                let ray = (0..=count)
+                    .map(|step| phi[center + step * stride])
+                    .collect::<Vec<_>>();
+                let step = ray
+                    .windows(2)
+                    .position(|pair| pair[0] < 0.0 && pair[1] >= 0.0)
+                    .expect("the circle crosses each axis");
+                let radius = (step as f64 + ray[step] / (ray[step] - ray[step + 1])) * spacing;
+                assert!(
+                    (radius.powi(2) - squared_radius).abs() < 0.25 * spacing_x * spacing_x,
+                    "time {time}, spacing {spacing}: {} != {squared_radius}",
+                    radius.powi(2)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn curvature_leaves_a_straight_strip_in_place() {
+    let initial = (0..5)
+        .flat_map(|_| (0..7).map(|x| (f64::from(x) - 3.0).abs() - 0.5))
+        .collect::<Vec<_>>();
+    let input = serde_json::json!({
+        "grid_x": 7,
+        "grid_y": 5,
+        "spacing_x_um": 1.0,
+        "spacing_y_um": 1.0,
+        "initial_phi_row_major": initial,
+        "normal_speed_um_per_time_row_major": vec![0.0; 35],
+        "curvature_weight_um2_per_time": 1.0
+    });
+    let result = run(
+        &format!(
+            "simulate evolve-interface --final-time 5 --time-step 0.1 \
+             --reinitialize-every-steps 0 {LIMITS}"
+        ),
+        input.to_string(),
+    );
+    assert_eq!(result["final_state"], result["initial_state"]);
+}
+
+#[test]
 fn reinitialization_recovers_planar_signed_distance_without_moving_the_zero_contour() {
     let initial = (0..3)
         .flat_map(|_| (0..5).map(|x| 2.0 * (f64::from(x) - 2.0)))

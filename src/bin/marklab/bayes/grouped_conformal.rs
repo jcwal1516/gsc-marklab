@@ -8,6 +8,7 @@ use serde::Serialize;
 use super::cli_schema::GroupedConformalArgs;
 use super::worker_identity;
 use super::{embedding_spatial, CliError, Prepared};
+use crate::codecs::read_feature_rows;
 
 pub(super) fn run(args: GroupedConformalArgs) -> Result<(), CliError> {
     let GroupedConformalArgs {
@@ -18,45 +19,26 @@ pub(super) fn run(args: GroupedConformalArgs) -> Result<(), CliError> {
         out,
     } = args;
     let input_bytes = embedding_spatial::read(&input)?;
-    let mut reader = csv::ReaderBuilder::new()
-        .flexible(false)
-        .from_reader(input_bytes.as_slice());
-    let headers = reader.headers()?.clone();
-    if headers.len() < 7
-        || headers.iter().take(5).collect::<Vec<_>>()
-            != ["patient_id", "split", "site", "subgroup", "label"]
-    {
-        return Err(CliError::Input(
-            "grouped conformal CSV header differs".into(),
-        ));
-    }
-    let feature_names = headers
-        .iter()
-        .skip(5)
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    let mut patients = Vec::new();
-    for row in reader.records() {
-        let row = row?;
-        patients.push(GroupedConformalPatient {
-            patient_id: row[0].into(),
-            split: row[1].into(),
-            site: row[2].into(),
-            subgroup: row[3].into(),
-            label: row[4]
-                .parse()
-                .map_err(|_| CliError::Input("conformal label is invalid".into()))?,
-            features: row
-                .iter()
-                .skip(5)
-                .map(|value| {
-                    value
-                        .parse()
-                        .map_err(|_| CliError::Input("conformal feature is invalid".into()))
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-        });
-    }
+    let (patients, feature_names) = read_feature_rows(
+        &input_bytes,
+        &["patient_id", "split", "site", "subgroup", "label"],
+        2,
+        "grouped conformal CSV header differs",
+        "conformal feature",
+        |row| {
+            Ok(GroupedConformalPatient {
+                patient_id: row.text(0),
+                split: row.text(1),
+                site: row.text(2),
+                subgroup: row.text(3),
+                label: row
+                    .text(4)
+                    .parse()
+                    .map_err(|_| CliError::Input("conformal label is invalid".into()))?,
+                features: row.features()?,
+            })
+        },
+    )?;
     let repository = &marklab::backend::python_backend_assets_root()?;
     let worker_name = "marklab_scipy_grouped_conformal_worker.py";
     let identity = worker_identity(repository, worker_name)?;

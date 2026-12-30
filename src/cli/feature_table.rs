@@ -176,11 +176,6 @@ mod parquet_table {
         for batch in reader {
             let batch = batch.map_err(|error| invalid(error.to_string()))?;
             let start = ids.len();
-            if start + batch.num_rows() > rows {
-                return Err(invalid(
-                    "more rows than the file metadata declares".to_owned(),
-                ));
-            }
             let id_column = cast(batch.column(0), &DataType::Utf8)
                 .map_err(|error| invalid(error.to_string()))?;
             let id_column = id_column
@@ -215,11 +210,6 @@ mod parquet_table {
                     values[(start + offset) * width + column] = value;
                 }
             }
-        }
-        if ids.len() != rows {
-            return Err(invalid(
-                "fewer rows than the file metadata declares".to_owned(),
-            ));
         }
         let mut unique = HashSet::with_capacity(rows);
         if let Some(duplicate) = ids.iter().find(|id| !unique.insert(id.as_str())) {

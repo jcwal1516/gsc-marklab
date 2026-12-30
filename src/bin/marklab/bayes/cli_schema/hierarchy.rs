@@ -100,24 +100,24 @@ pub(crate) struct NegativeBinomialHierarchyArgs {
 pub(crate) struct NormalMeanArgs {
     /// CSV with a single observation column, one row per observation.
     #[arg(long)]
-    pub(in crate::bayes) input: PathBuf,
+    pub(crate) input: PathBuf,
     /// Mean of the prior distribution.
     #[arg(long, allow_hyphen_values = true)]
-    pub(in crate::bayes) prior_mean: f64,
+    pub(crate) prior_mean: f64,
     /// Scale of the prior distribution.
     #[arg(long)]
-    pub(in crate::bayes) prior_sd: f64,
+    pub(crate) prior_sd: f64,
     /// Known standard deviation of Gaussian observation noise.
     #[arg(long)]
-    pub(in crate::bayes) known_sigma: f64,
+    pub(crate) known_sigma: f64,
     #[command(flatten)]
-    pub(in crate::bayes) nuts: NutsArgs,
+    pub(crate) nuts: NutsArgs,
     /// Maximum worker execution time in seconds.
     #[arg(long)]
-    pub(in crate::bayes) timeout_seconds: u64,
+    pub(crate) timeout_seconds: u64,
     /// Destination for the analysis output.
     #[arg(long)]
-    pub(in crate::bayes) out: PathBuf,
+    pub(crate) out: PathBuf,
 }
 
 #[derive(Debug, Args)]
@@ -432,9 +432,9 @@ pub(crate) struct HierarchicalNormalModelArgs {
 pub(crate) struct NormalObservations {
     /// CSV with exactly patient_id and observation columns, one row per observation.
     #[arg(long)]
-    pub(in crate::bayes) input: PathBuf,
+    pub(crate) input: PathBuf,
     #[command(flatten)]
-    pub(in crate::bayes) model: HierarchicalNormalModelArgs,
+    pub(crate) model: HierarchicalNormalModelArgs,
 }
 
 #[derive(Debug, Args)]

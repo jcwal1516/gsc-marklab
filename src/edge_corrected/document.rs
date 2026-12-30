@@ -27,8 +27,6 @@ pub trait StoredAnalysis: DeserializeOwned + Serialize {
 pub struct DocumentTexts {
     pub(crate) decoded: &'static str,
     pub(crate) encoded: &'static str,
-    /// Set when the JSON is parsed again until its numbers no longer change.
-    pub(crate) normalized: Option<&'static str>,
     pub(crate) format_error: &'static str,
     pub(crate) workflow_error: &'static str,
 }
@@ -118,27 +116,6 @@ impl<A: StoredAnalysis> SpatialResultDocument<A> {
 
     pub fn to_json_pretty(&self) -> Result<String> {
         self.validate()?;
-        let mut encoded = self.encode()?;
-        let Some(normalized) = A::TEXTS.normalized else {
-            return Ok(encoded);
-        };
-        for _ in 0..3 {
-            let decoded: Self = serde_json::from_str(&encoded).map_err(|error| {
-                MarklabError::Compute(format!("{normalized} normalization failed: {error}"))
-            })?;
-            let next = decoded.encode()?;
-            if next == encoded {
-                return Ok(encoded);
-            }
-            encoded = next;
-        }
-        Err(MarklabError::Compute(format!(
-            "{} JSON did not reach a stable numeric representation",
-            A::TEXTS.encoded
-        )))
-    }
-
-    fn encode(&self) -> Result<String> {
         serde_json::to_string_pretty(self).map_err(|error| {
             MarklabError::Compute(format!("{} encoding failed: {error}", A::TEXTS.encoded))
         })

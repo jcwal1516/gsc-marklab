@@ -11,7 +11,7 @@ from upstream_formats import qupath_nuclei_slide
 slide = qupath_nuclei_slide(
     "training_set_metastatic_roi_008_nuclei.geojson",
     slide_id="roi-008", patient_id="patient-1", group="group-a", coordinate_frame_id="roi-008-um",
-    window=window,                      # GeoJSON Polygon or MultiPolygon in micrometres
+    window=window,                      # GeoJSON MultiPolygon in micrometres
     coordinate_scale_um=(0.23, 0.23),   # micrometres per source unit, X and Y
     classification_channel={
         "id": "nucleus_class", "label": "QuPath nucleus classification", "kind": "categorical",

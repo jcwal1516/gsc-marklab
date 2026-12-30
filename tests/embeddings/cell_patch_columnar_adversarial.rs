@@ -606,6 +606,13 @@ fn cell_patch_parquet_preflight_rejects_schema_metadata_and_forbidden_features()
             metadata.row_groups[0].columns[0].offset_index_offset = Some(1);
             metadata.row_groups[0].columns[0].offset_index_length = Some(1);
         }),
+        rewrite_parquet_footer(&canonical, |metadata| {
+            metadata.row_groups[0].columns[0]
+                .meta_data
+                .as_mut()
+                .expect("column metadata")
+                .dictionary_page_offset = Some(4);
+        }),
     ];
     for (index, bytes) in forbidden.into_iter().enumerate() {
         let observed =

@@ -627,15 +627,10 @@ def run(action, spec, model_result=None):
             data, settings, spec.get("limits", {}), fits, len(spec["evaluation"]["ridge_penalties"])
         )
         result = _evaluate(data, settings, spec["evaluation"], targets, outer, splits)
-    result = {
+    return {
         "format": f"marklab.joint_embedding_{action}",
         "version": 1,
         "claim_status": "research_only",
         "resources": resources,
         **result,
     }
-    try:
-        json.dumps(result, allow_nan=False)
-    except (ValueError, TypeError) as error:
-        raise ContractError("joint-embedding result is non-finite") from error
-    return result

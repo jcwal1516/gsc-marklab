@@ -1,3 +1,4 @@
+use super::arbitrary_window_ipp::{DrawNodeWorkArgs, KernelCubeWorkArgs};
 use std::path::PathBuf;
 
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
@@ -14,7 +15,7 @@ use super::replicated_arbitrary_window_lgcp_fit::{
     ReplicatedLgcpInputArgs, ReplicatedLgcpLimitArgs, ReplicatedWindowPriorArgs,
 };
 use super::replicated_arbitrary_window_lgcp_inferred_kernel::{self, InferredKernelPriorArgs};
-use super::{CliError, PosteriorSamplingArgs, ReplicatedArbitraryWindowLgcpInferredKernelArgs};
+use super::{CliError, NutsArgs, ReplicatedArbitraryWindowLgcpInferredKernelArgs};
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
@@ -28,15 +29,13 @@ pub(crate) struct Args {
     #[arg(long)]
     replicates: u32,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    nuts: NutsArgs,
     #[command(flatten)]
     limits: ReplicatedLgcpLimitArgs,
-    /// Upper bound on draw node work.
-    #[arg(long)]
-    maximum_draw_node_work: u64,
-    /// Upper bound on kernel cube work.
-    #[arg(long)]
-    maximum_kernel_cube_work: u64,
+    #[command(flatten)]
+    draw_work: DrawNodeWorkArgs,
+    #[command(flatten)]
+    kernel_work: KernelCubeWorkArgs,
     /// Upper bound on tree depth.
     #[arg(long)]
     maximum_tree_depth: u32,
@@ -61,8 +60,8 @@ pub(super) fn run(args: Args) -> Result<(), CliError> {
             kernel: args.kernel,
             nuts: args.nuts,
             limits: args.limits,
-            maximum_draw_node_work: args.maximum_draw_node_work,
-            maximum_kernel_cube_work: args.maximum_kernel_cube_work,
+            draw_work: args.draw_work,
+            kernel_work: args.kernel_work,
             maximum_tree_depth: args.maximum_tree_depth,
             timeout_seconds: args.timeout_seconds,
             out: PathBuf::new(),

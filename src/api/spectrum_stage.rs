@@ -2,7 +2,6 @@ use crate::{
     config::AnalysisConfig,
     data::Pattern,
     errors::Result,
-    geom::length_scales::maximum_interpretable_scale_for_points_um,
     output::{StatusFlag, TimingStage},
     spectra::structure_factor::{
         observed_power_for_modes, observed_value_power_for_modes,
@@ -14,7 +13,7 @@ use crate::{
 };
 
 use super::{
-    context::MarkedAnalysisContext,
+    max_scale_um,
     qc_pipeline::{
         spectrum_null_sensitivity, strata_are_mark_homogeneous, ConfoundingConclusion,
         SpectrumNullSensitivity,
@@ -45,7 +44,7 @@ pub(super) struct Output {
 
 pub(super) fn run(
     config: &AnalysisConfig,
-    context: &MarkedAnalysisContext<'_>,
+    pattern: &Pattern,
     includes_pooled: bool,
     configured_strata: Option<&[u32]>,
     timings: &mut Vec<TimingStage>,
@@ -53,7 +52,6 @@ pub(super) fn run(
 ) -> Result<Output> {
     #[cfg(test)]
     RUN_CALLS.set(RUN_CALLS.get() + 1);
-    let pattern = context.pattern();
     let modes = timed_stage(timings, "kgrid", threads, || {
         includes_pooled
             .then(|| resolvable_modes_for_pattern(pattern, config.spectrum.k_shells))
@@ -216,13 +214,7 @@ fn permutation_options(config: &AnalysisConfig, pattern: &Pattern) -> SpectrumPe
         n_permutations: config.permutation.b,
         seed: config.permutation.seed,
         family_wise_alpha: config.inference.family_wise_alpha,
-        max_scale_um: maximum_interpretable_scale_for_points_um(
-            pattern.window.analysis_effective_length_um,
-            &pattern.x_um,
-            &pattern.y_um,
-            config.validation.largest_interpretable_scale_fraction,
-        )
-        .unwrap_or(0.0),
+        max_scale_um: max_scale_um(config, pattern),
         k_shell_min: config.validation.k_shell_min,
         k_chunk_modes: config.performance.k_chunk_modes,
     }

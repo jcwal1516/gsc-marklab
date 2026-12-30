@@ -91,6 +91,20 @@ impl RasterAssignmentPlan {
         self.cell_bins.len().saturating_mul(size_of::<usize>())
     }
 
+    /// `fill_centered_binary_marks` times the cell count, where every pixel is a whole number.
+    pub(crate) fn fill_centered_counts(&self, marks: &[u8], raster: &mut Vec<f64>) -> Option<()> {
+        if marks.len() != self.cell_bins.len() {
+            return None;
+        }
+        let marked = marks.iter().filter(|mark| **mark == 1).count() as f64;
+        raster.clear();
+        raster.resize(self.pixel_count(), 0.0);
+        for (bin, mark) in self.cell_bins.iter().copied().zip(marks.iter().copied()) {
+            raster[bin] += marks.len() as f64 * f64::from(mark) - marked;
+        }
+        Some(())
+    }
+
     pub(crate) fn fill_centered_binary_marks(
         &self,
         marks: &[u8],

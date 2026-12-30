@@ -67,27 +67,50 @@ pub(crate) struct ArbitraryWindowLimitArgs {
     pub(crate) maximum_quadrature_nodes: usize,
 }
 
+#[derive(Clone, Copy, Debug, clap::Args)]
+pub(crate) struct DrawNodeWorkArgs {
+    /// Upper bound, for each fit, on chains × draws per chain × quadrature nodes of all patterns.
+    #[arg(long)]
+    pub(crate) maximum_draw_node_work: u64,
+}
+
+#[derive(Clone, Copy, Debug, clap::Args)]
+pub(crate) struct TotalDrawNodeWorkArgs {
+    /// Upper bound on chains × draws per chain × quadrature nodes, summed over all fits: at most
+    /// 100,000,000, or 1,000,000,000 for replicated windows.
+    #[arg(long)]
+    pub(crate) maximum_total_draw_node_work: u64,
+}
+
+#[derive(Clone, Copy, Debug, clap::Args)]
+pub(crate) struct KernelCubeWorkArgs {
+    /// Upper bound on the cubed quadrature-node count, summed over patterns: at most 1,000,000,
+    /// except in joint location-embedding fits.
+    #[arg(long)]
+    pub(crate) maximum_kernel_cube_work: u64,
+}
+
 #[derive(Debug, Args)]
 pub(crate) struct ArbitraryWindowIppLikelihoodArgs {
     #[command(flatten)]
-    inputs: ArbitraryWindowInputArgs,
+    pub(crate) inputs: ArbitraryWindowInputArgs,
     /// Intercept on the model's linear predictor scale.
     #[arg(long, allow_hyphen_values = true)]
-    intercept: f64,
+    pub(crate) intercept: f64,
     /// Covariate coefficient on the model's linear predictor scale.
     #[arg(long, allow_hyphen_values = true)]
-    coefficient: f64,
+    pub(crate) coefficient: f64,
     #[command(flatten)]
-    limits: ArbitraryWindowLimitArgs,
-    /// Upper bound on work.
+    pub(crate) limits: ArbitraryWindowLimitArgs,
+    /// Upper bound on events plus quadrature nodes.
     #[arg(long)]
-    maximum_work: usize,
+    pub(crate) maximum_work: usize,
     /// Upper bound on retained bytes.
     #[arg(long, default_value_t = 16 * 1024 * 1024)]
-    maximum_retained_bytes: usize,
+    pub(crate) maximum_retained_bytes: usize,
     /// Destination for the analysis output.
     #[arg(long)]
-    out: PathBuf,
+    pub(crate) out: PathBuf,
 }
 
 pub(crate) struct PreparedArbitraryWindowIpp {

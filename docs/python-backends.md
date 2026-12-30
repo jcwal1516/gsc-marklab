@@ -57,8 +57,8 @@ regardless of L-BFGS-B status (`ftol=10*eps64`, `gtol=1e-7`).
 by observed mean and population SD. `y_rk ~ Normal(f_r w_k, noise_standard_deviation)`.
 The dense default uses `f=chol(Matérn32(d, length_scale_um)+1e-6 I) z`, independent
 standard-normal z and loadings w, `length_scale_um ~ HalfNormal(length_scale_prior_um)`.
-Predict masked entries on the original scale. Completion requires zero divergences and
-rank R-hat ≤1.1 before orienting the largest loading positive.
+Predict masked entries on the original scale. Orient each draw so its largest loading is
+positive. Completion requires zero divergences and rank R-hat ≤1.1 on the oriented draws.
 
 `"latent_field": {"kind": "spde_alpha_two", "mesh_resolution": n, "mesh_extension_um": e}`
 with `"matern_nu": 1.0` uses Lindgren, Rue and Lindström (2011) on an n×n triangular

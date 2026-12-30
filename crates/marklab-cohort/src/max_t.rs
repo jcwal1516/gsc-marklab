@@ -1,10 +1,13 @@
 use std::{collections::HashSet, ops::Range};
 
+use marklab_core::Enclosure;
+
 use super::{
     inference_design::{
         compile_population_independence, design_error, is_group_a, validate_permutation_count,
         validate_two_group_labels,
     },
+    numeric::{largest_magnitude, Studentized},
     welch_contrast, CohortInferenceError, InferenceAlternative, InferenceDesign,
     InferenceNullFamily, PatientExchangeabilityBlock, MAXIMUM_PATIENTS,
 };
@@ -204,14 +207,14 @@ pub fn max_t_multiple_endpoint_permutation(
     patients: &[PatientEndpointVector],
     spec: &MaxTPermutationSpec,
 ) -> Result<MaxTPermutationResult, CohortInferenceError> {
-    complete_family(patients, None, spec, MaxTCorrection::SingleStep)
+    complete_family(patients, None, None, spec, MaxTCorrection::SingleStep)
 }
 
 pub fn max_t_multiple_endpoint_step_down_permutation(
     patients: &[PatientEndpointVector],
     spec: &MaxTPermutationSpec,
 ) -> Result<MaxTPermutationResult, CohortInferenceError> {
-    complete_family(patients, None, spec, MaxTCorrection::StepDown)
+    complete_family(patients, None, None, spec, MaxTCorrection::StepDown)
 }
 
 pub fn max_t_multiple_endpoint_blocked_permutation(
@@ -221,6 +224,7 @@ pub fn max_t_multiple_endpoint_blocked_permutation(
 ) -> Result<MaxTPermutationResult, CohortInferenceError> {
     complete_family(
         patients,
+        None,
         Some(assignments),
         spec,
         MaxTCorrection::SingleStep,
@@ -232,16 +236,28 @@ pub fn max_t_multiple_endpoint_blocked_step_down_permutation(
     assignments: &[PatientExchangeabilityBlock],
     spec: &MaxTPermutationSpec,
 ) -> Result<MaxTPermutationResult, CohortInferenceError> {
-    complete_family(patients, Some(assignments), spec, MaxTCorrection::StepDown)
+    complete_family(
+        patients,
+        None,
+        Some(assignments),
+        spec,
+        MaxTCorrection::StepDown,
+    )
 }
 
-fn complete_family(
+/// `magnitudes` replaces the largest patient value per endpoint when patient values are
+/// themselves sums of larger terms.
+pub(super) fn complete_family(
     patients: &[PatientEndpointVector],
+    magnitudes: Option<Vec<f64>>,
     assignments: Option<&[PatientExchangeabilityBlock]>,
     spec: &MaxTPermutationSpec,
     correction: MaxTCorrection,
 ) -> Result<MaxTPermutationResult, CohortInferenceError> {
-    let groups = IndependentGroups::new(patients, spec)?;
+    let mut groups = IndependentGroups::new(patients, spec)?;
+    if let Some(magnitudes) = magnitudes {
+        groups.magnitudes = magnitudes;
+    }
     let design = compile_population_independence(
         patients.iter().map(|p| p.patient_id.as_str()),
         &groups.labels,
@@ -276,6 +292,7 @@ struct IndependentGroups<'a> {
     patients: &'a [PatientEndpointVector],
     labels: Vec<bool>,
     group_a_count: usize,
+    magnitudes: Vec<f64>,
 }
 
 impl<'a> IndependentGroups<'a> {
@@ -340,6 +357,9 @@ impl<'a> IndependentGroups<'a> {
             patients,
             labels,
             group_a_count,
+            magnitudes: (0..endpoints.len())
+                .map(|endpoint| largest_magnitude(patients.iter().map(|p| p.values[endpoint])))
+                .collect(),
         })
     }
 
@@ -360,24 +380,29 @@ impl<'a> IndependentGroups<'a> {
             .clone()
             .map(|endpoint| contrast(endpoint, &self.labels))
             .collect::<Result<Vec<_>, _>>()?;
-        let statistics = observed.iter().map(|c| c.studentized).collect::<Vec<_>>();
+        let statistics = observed
+            .iter()
+            .zip(&self.magnitudes[family.clone()])
+            .map(|(contrast, magnitude)| contrast.studentized(*magnitude))
+            .collect::<Vec<_>>();
         let mut labels = vec![false; self.patients.len()];
         let (adjusted, critical_value) =
             adjust_max_t(&statistics, design, alpha, correction, |replicate, null| {
                 design.permute_labels_into(&self.labels, replicate, &mut labels)?;
                 for (statistic, endpoint) in null.iter_mut().zip(family.clone()) {
-                    *statistic = contrast(endpoint, &labels)?.studentized;
+                    *statistic =
+                        contrast(endpoint, &labels)?.studentized(self.magnitudes[endpoint]);
                 }
                 Ok(())
             })?;
         let endpoints = self.patients[0].endpoints[family]
             .iter()
-            .zip(observed.into_iter().zip(adjusted))
+            .zip(observed.into_iter().zip(statistics).zip(adjusted))
             .map(
-                |(endpoint, (contrast, adjusted_p_value))| MaxTEndpointResult {
+                |(endpoint, ((contrast, statistic), adjusted_p_value))| MaxTEndpointResult {
                     endpoint: endpoint.clone(),
                     effect_group_a_minus_group_b: contrast.effect,
-                    studentized_statistic: contrast.studentized,
+                    studentized_statistic: statistic.value,
                     adjusted_p_value,
                 },
             )
@@ -388,20 +413,24 @@ impl<'a> IndependentGroups<'a> {
 
 /// Each replicate supplies one signed statistic per endpoint in the original family order.
 pub(super) fn adjust_max_t(
-    observed: &[f64],
+    observed: &[Studentized],
     design: &InferenceDesign,
     alpha: f64,
     correction: MaxTCorrection,
-    mut fill_null: impl FnMut(usize, &mut [f64]) -> Result<(), CohortInferenceError>,
+    mut fill_null: impl FnMut(usize, &mut [Studentized]) -> Result<(), CohortInferenceError>,
 ) -> Result<(Vec<f64>, f64), CohortInferenceError> {
     let permutations = design.permutations();
-    let order = (correction == MaxTCorrection::StepDown).then(|| max_t_observed_order(observed));
+    let order = (correction == MaxTCorrection::StepDown)
+        .then(|| descending_order(observed.iter().map(|statistic| statistic.value.abs())));
     let mut exceedances = vec![0usize; observed.len()];
     let mut maxima = Vec::with_capacity(permutations);
-    let mut null = vec![0.0; observed.len()];
+    let mut null = observed.to_vec();
     for replicate in 0..permutations {
         fill_null(replicate, &mut null)?;
-        let maximum = null.iter().map(|value| value.abs()).fold(0.0_f64, f64::max);
+        let maximum = null
+            .iter()
+            .map(|statistic| statistic.value.abs())
+            .fold(0.0_f64, f64::max);
         // Zero-spread sign flips count as exceedances.
         if !maximum.is_finite() && design.null_family() != InferenceNullFamily::PairedSignFlip {
             return Err(CohortInferenceError::NumericalFailure(
@@ -412,8 +441,9 @@ pub(super) fn adjust_max_t(
         if let Some(order) = &order {
             accumulate_step_down_exceedances(observed, order, &null, &mut exceedances);
         } else {
+            let maximum = largest_bounds(null.iter().map(|statistic| statistic.bounds));
             for (count, statistic) in exceedances.iter_mut().zip(observed) {
-                *count += usize::from(maximum >= statistic.abs());
+                *count += usize::from(maximum.at_least(statistic.bounds.abs()));
             }
         }
     }
@@ -440,40 +470,45 @@ pub(super) fn adjust_max_t(
     Ok((adjusted, critical_value))
 }
 
-pub(crate) fn max_t_observed_order(observed_statistics: &[f64]) -> Vec<usize> {
-    let mut order = (0..observed_statistics.len()).collect::<Vec<_>>();
-    order.sort_by(|left, right| {
-        observed_statistics[*right]
-            .abs()
-            .total_cmp(&observed_statistics[*left].abs())
-            .then_with(|| left.cmp(right))
-    });
+/// Indices from the largest value to the smallest. Equal values keep their input order.
+pub(crate) fn descending_order(values: impl Iterator<Item = f64>) -> Vec<usize> {
+    let values = values.collect::<Vec<_>>();
+    let mut order = (0..values.len()).collect::<Vec<_>>();
+    order.sort_by(|left, right| values[*right].total_cmp(&values[*left]));
     order
 }
 
+/// Bounds of the largest magnitude.
+pub(crate) fn largest_bounds(statistics: impl Iterator<Item = Enclosure>) -> Enclosure {
+    statistics.fold(Enclosure::around(0.0, 0.0), |largest, statistic| {
+        largest.max(statistic.abs())
+    })
+}
+
 fn accumulate_step_down_exceedances(
-    observed_statistics: &[f64],
+    observed: &[Studentized],
     observed_order: &[usize],
-    null_statistics: &[f64],
+    null: &[Studentized],
     exceedances: &mut [usize],
 ) {
-    let mut running_maximum = 0.0_f64;
+    let mut running_maximum = Enclosure::around(0.0, 0.0);
     let mut tied_end = observed_order.len();
     while tied_end > 0 {
-        let observed_statistic = observed_statistics[observed_order[tied_end - 1]].abs();
+        let observed_statistic = observed[observed_order[tied_end - 1]];
         let mut tied_start = tied_end - 1;
         while tied_start > 0
-            && observed_statistics[observed_order[tied_start - 1]]
+            && observed[observed_order[tied_start - 1]]
+                .value
                 .abs()
-                .total_cmp(&observed_statistic)
+                .total_cmp(&observed_statistic.value.abs())
                 .is_eq()
         {
             tied_start -= 1;
         }
         for endpoint_index in &observed_order[tied_start..tied_end] {
-            running_maximum = running_maximum.max(null_statistics[*endpoint_index].abs());
+            running_maximum = running_maximum.max(null[*endpoint_index].bounds.abs());
         }
-        let exceeds = running_maximum >= observed_statistic;
+        let exceeds = running_maximum.at_least(observed_statistic.bounds.abs());
         for endpoint_index in &observed_order[tied_start..tied_end] {
             exceedances[*endpoint_index] += usize::from(exceeds);
         }

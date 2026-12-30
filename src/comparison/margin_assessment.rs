@@ -1,5 +1,5 @@
 use crate::{
-    comparison::{curves::max_abs_standardized_difference, result::CurveComparisonAnalysis},
+    comparison::curves::max_abs_standardized_difference,
     errors::{MarklabError, Result},
     output::CurveComparisonResult,
 };
@@ -33,14 +33,13 @@ pub fn curve_margin_assessment(
         ),
     };
 
-    Ok(CurveComparisonAnalysis::descriptive_margin(
+    Ok(CurveComparisonResult::descriptive_margin(
         comparison_name,
         statistic,
         margin,
         within_margin,
         interpretation,
-    )
-    .into_output())
+    ))
 }
 
 fn validate_margin(margin: Option<f64>) -> Result<()> {

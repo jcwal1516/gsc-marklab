@@ -154,49 +154,18 @@ pub(crate) fn verify_inputs(
     Ok(())
 }
 
-/// Pattern, declared marks, frame-bound window and configuration, in node input order.
+/// Pattern, declared marks, frame-bound window and configuration, in node input order. `config`
+/// receives the declared-marks digest.
 pub(crate) fn declared_window_artifacts(
     input: &DeclaredScalarPatternInput<'_>,
     window: &ObservationWindow2D,
-    config: impl FnOnce() -> Result<ArtifactRef, NodeError>,
-) -> Result<[ArtifactRef; 4], NodeError> {
-    Ok([
-        pattern_artifact(input.pattern())?,
-        input.declared_artifact_ref().map_err(NodeError::input)?,
-        frame_bound_window_artifact(window)?,
-        config()?,
-    ])
-}
-
-pub(crate) fn verify_declared_window_inputs(
-    inputs: &[ArtifactRef],
-    input: &DeclaredScalarPatternInput<'_>,
-    window: &ObservationWindow2D,
-    config: impl FnOnce() -> Result<ArtifactRef, NodeError>,
-) -> Result<(), NodeError> {
-    verify_input(inputs, 0, &pattern_artifact(input.pattern())?)?;
-    let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
-    verify_input(inputs, 1, &declared)?;
-    verify_input(inputs, 2, &frame_bound_window_artifact(window)?)?;
-    verify_input(inputs, 3, &config()?)
-}
-
-/// The configuration depends on the marks digest, so derive both before verifying the group.
-pub(crate) fn verify_declared_window_group(
-    inputs: &[ArtifactRef],
-    input: &DeclaredScalarPatternInput<'_>,
-    window: &ObservationWindow2D,
     config: impl FnOnce(ContentDigest) -> Result<ArtifactRef, NodeError>,
-) -> Result<(), NodeError> {
+) -> Result<[ArtifactRef; 4], NodeError> {
+    let pattern = pattern_artifact(input.pattern())?;
     let declared = input.declared_artifact_ref().map_err(NodeError::input)?;
+    let window = frame_bound_window_artifact(window)?;
     let config = config(declared.digest())?;
-    let current = [
-        pattern_artifact(input.pattern())?,
-        declared,
-        frame_bound_window_artifact(window)?,
-        config,
-    ];
-    verify_inputs(inputs, current)
+    Ok([pattern, declared, window, config])
 }
 
 pub(crate) fn json_artifact(
@@ -294,7 +263,7 @@ where
         self.input
             .revalidate_project(project)
             .map_err(NodeError::input)?;
-        let inputs = declared_window_artifacts(self.input, self.window, || self.config_artifact())?;
+        let inputs = self.input_artifacts()?;
         let digest = inputs[3].digest();
         TypedNode::register(
             project,
@@ -305,6 +274,10 @@ where
             digest,
             adapter_identity(Self::IMPLEMENTATION),
         )
+    }
+
+    fn input_artifacts(&self) -> Result<[ArtifactRef; 4], NodeError> {
+        declared_window_artifacts(self.input, self.window, |_| self.config_artifact())
     }
 }
 
@@ -320,7 +293,7 @@ where
     }
 
     fn verify_input_content(&self, inputs: &[ArtifactRef]) -> Result<(), NodeError> {
-        verify_declared_window_inputs(inputs, self.input, self.window, || self.config_artifact())
+        verify_inputs(inputs, self.input_artifacts()?)
     }
 
     fn execute(&self) -> Result<Self::Output, NodeError> {

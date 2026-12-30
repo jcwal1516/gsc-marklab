@@ -9,6 +9,7 @@ use marklab_bayes::sha256_hex;
 use marklab_bayes::BackendContract;
 use marklab_bayes::FitState;
 
+use super::arbitrary_window_ipp::{DrawNodeWorkArgs, KernelCubeWorkArgs};
 use super::arbitrary_window_lgcp_fit::LgcpFieldArgs;
 use super::call_worker;
 use super::publish_json;
@@ -18,7 +19,7 @@ use super::replicated_arbitrary_window_lgcp_fit::{
 };
 use super::worker_identity;
 use super::CliError;
-use super::PosteriorSamplingArgs;
+use super::NutsArgs;
 use marklab_bayes::backend_versions::PYMC_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::NullHypothesis;
@@ -48,15 +49,13 @@ pub(crate) struct Arguments {
     #[command(flatten)]
     pub(crate) kernel: InferredKernelPriorArgs,
     #[command(flatten)]
-    pub(crate) nuts: PosteriorSamplingArgs,
+    pub(crate) nuts: NutsArgs,
     #[command(flatten)]
     pub(crate) limits: ReplicatedLgcpLimitArgs,
-    /// Upper bound on draw node work.
-    #[arg(long)]
-    pub(crate) maximum_draw_node_work: u64,
-    /// Ceiling on the sum of cubed node counts across patterns (1–1,000,000).
-    #[arg(long)]
-    pub(crate) maximum_kernel_cube_work: u64,
+    #[command(flatten)]
+    pub(crate) draw_work: DrawNodeWorkArgs,
+    #[command(flatten)]
+    pub(crate) kernel_work: KernelCubeWorkArgs,
     /// Maximum NUTS tree depth (10–14).
     #[arg(long)]
     pub(crate) maximum_tree_depth: u32,
@@ -112,8 +111,8 @@ pub(crate) fn prepare(
     ]
     .into_iter()
     .all(|value| value.is_finite() && value > 0.0)
-        || arguments.maximum_kernel_cube_work == 0
-        || arguments.maximum_kernel_cube_work > 1_000_000
+        || arguments.kernel_work.maximum_kernel_cube_work == 0
+        || arguments.kernel_work.maximum_kernel_cube_work > 1_000_000
         || !(10..=14).contains(&arguments.maximum_tree_depth)
     {
         return Err(CliError::Input(
@@ -131,7 +130,7 @@ pub(crate) fn prepare(
             },
             nuts: arguments.nuts,
             limits: arguments.limits,
-            maximum_draw_node_work: arguments.maximum_draw_node_work,
+            draw_work: arguments.draw_work,
             timeout_seconds: arguments.timeout_seconds,
             out: std::path::PathBuf::new(),
         },
@@ -140,10 +139,10 @@ pub(crate) fn prepare(
         .request
         .kernel_cube_work()
         .ok_or_else(|| CliError::Input("kernel cube work overflows".into()))?;
-    if kernel_cube_work > arguments.maximum_kernel_cube_work {
+    if kernel_cube_work > arguments.kernel_work.maximum_kernel_cube_work {
         return Err(CliError::Input(format!(
             "kernel cube work exceeds maximum: {kernel_cube_work} > {}",
-            arguments.maximum_kernel_cube_work
+            arguments.kernel_work.maximum_kernel_cube_work
         )));
     }
     let kernel_priors = KernelPriors {
@@ -152,7 +151,7 @@ pub(crate) fn prepare(
         jitter: arguments.kernel.jitter,
     };
     let resources = KernelResources {
-        maximum_kernel_cube_work: arguments.maximum_kernel_cube_work,
+        maximum_kernel_cube_work: arguments.kernel_work.maximum_kernel_cube_work,
         kernel_cube_work,
         maximum_tree_depth: arguments.maximum_tree_depth,
         timeout_seconds: arguments.timeout_seconds,

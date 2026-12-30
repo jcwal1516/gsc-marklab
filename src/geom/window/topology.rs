@@ -2,7 +2,7 @@ use rstar::{
     primitives::{GeomWithData, Rectangle},
     PointDistance, RTree, RTreeObject, AABB,
 };
-use std::cmp::Ordering;
+use std::{cmp::Ordering, collections::BTreeSet};
 
 use super::ObservationWindowError;
 
@@ -130,7 +130,23 @@ pub(super) fn validate_and_canonicalize(
     })
 }
 
-pub(super) fn window_contains(polygons: &[Polygon], point: Point) -> bool {
+/// Below this many segments a scan of every segment is faster than an index query.
+const MINIMUM_INDEXED_SEGMENTS: usize = 64;
+
+/// Closed containment. `boundary` indexes the segments of `polygons`.
+pub(super) fn window_contains(
+    polygons: &[Polygon],
+    boundary: &RTree<BoundarySegment>,
+    point: Point,
+) -> bool {
+    if boundary.size() < MINIMUM_INDEXED_SEGMENTS {
+        scan_contains(polygons, point)
+    } else {
+        indexed_contains(polygons, boundary, point)
+    }
+}
+
+fn scan_contains(polygons: &[Polygon], point: Point) -> bool {
     if polygons
         .iter()
         .flat_map(Polygon::rings)
@@ -142,6 +158,33 @@ pub(super) fn window_contains(polygons: &[Polygon], point: Point) -> bool {
     polygons
         .iter()
         .any(|polygon| polygon_contains(polygon, point))
+}
+
+fn indexed_contains(polygons: &[Polygon], boundary: &RTree<BoundarySegment>, point: Point) -> bool {
+    // Only a segment whose y range holds the point can contain it or cross its ray. The query is
+    // unbounded in x because a rounded crossing can lie just outside the segment's x range.
+    let row = AABB::from_corners([f64::NEG_INFINITY, point[1]], [f64::INFINITY, point[1]]);
+    let mut enclosing_rings = BTreeSet::new();
+    for segment in boundary.locate_in_envelope_intersecting(row) {
+        if point_on_segment(point, segment.start, segment.end) {
+            return true;
+        }
+        if crosses_ray(segment.start, segment.end, point)
+            && !enclosing_rings.remove(&segment.ring_id)
+        {
+            enclosing_rings.insert(segment.ring_id);
+        }
+    }
+    // `build_segments` numbers each exterior and then its holes.
+    let mut next_ring = 0;
+    !enclosing_rings.is_empty()
+        && polygons.iter().any(|polygon| {
+            let exterior = next_ring;
+            next_ring += 1 + polygon.holes.len();
+            enclosing_rings
+                .range(exterior..next_ring)
+                .eq(std::iter::once(&exterior))
+        })
 }
 
 fn polygon_contains(polygon: &Polygon, point: Point) -> bool {
@@ -417,19 +460,16 @@ fn point_on_segment(point: Point, start: Point, end: Point) -> bool {
 }
 
 fn point_in_ring(ring: &[Point], point: Point) -> bool {
-    let mut inside = false;
-    for segment in ring.windows(2) {
-        let [start, end] = [segment[0], segment[1]];
-        let crosses = (start[1] > point[1]) != (end[1] > point[1]);
-        if crosses {
-            let intersection_x =
-                (end[0] - start[0]) * (point[1] - start[1]) / (end[1] - start[1]) + start[0];
-            if point[0] < intersection_x {
-                inside = !inside;
-            }
-        }
-    }
-    inside
+    let crossings = ring
+        .windows(2)
+        .filter(|segment| crosses_ray(segment[0], segment[1], point));
+    crossings.count() % 2 == 1
+}
+
+/// Whether a segment crosses the ray from `point` towards positive x.
+fn crosses_ray(start: Point, end: Point, point: Point) -> bool {
+    (start[1] > point[1]) != (end[1] > point[1])
+        && point[0] < (end[0] - start[0]) * (point[1] - start[1]) / (end[1] - start[1]) + start[0]
 }
 
 fn segment_distance_2(start: Point, end: Point, point: Point) -> f64 {
@@ -446,4 +486,70 @@ fn invalid<T>(reason: &str) -> Result<T, ObservationWindowError> {
     Err(ObservationWindowError::InvalidTopology {
         reason: reason.into(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        common::seeds::{splitmix64, unit_interval},
+        ObservationWindow2D, ObservationWindowLimits,
+    };
+
+    #[test]
+    fn indexed_containment_equals_the_scan_inside_outside_and_on_boundaries() {
+        // A 60-point star with a slanted hole that holds an island, and a separate square whose
+        // horizontal edges share y values with other vertices.
+        let mut star = (0..60)
+            .map(|index| {
+                let angle = f64::from(index) * std::f64::consts::TAU / 60.0;
+                let radius = if index % 2 == 0 { 10.0 } else { 7.3 };
+                [radius * angle.cos(), radius * angle.sin()]
+            })
+            .collect::<Vec<_>>();
+        star.push(star[0]);
+        let geometry = serde_json::json!({"type": "MultiPolygon", "coordinates": [
+            [star, [[-4.0, -3.1], [3.3, -4.0], [4.0, 3.7], [-3.7, 4.0], [-4.0, -3.1]]],
+            [[[-1.0, -1.0], [1.3, -0.9], [0.1, 1.7], [-1.0, -1.0]]],
+            [[[12.0, 0.0], [15.0, 0.0], [15.0, 3.7], [12.0, 3.7], [12.0, 0.0]]],
+        ]});
+        let window = ObservationWindow2D::from_geojson_str(
+            &geometry.to_string(),
+            ObservationWindowLimits::default(),
+        )
+        .expect("window");
+
+        let mut points = Vec::new();
+        let mut state = 7;
+        let mut draw = |low: f64, high: f64| {
+            state = splitmix64(state);
+            low + unit_interval(state) * (high - low)
+        };
+        for _ in 0..4_000 {
+            points.push([draw(-12.0, 17.0), draw(-12.0, 12.0)]);
+        }
+        for segment in &window.boundary {
+            let fraction = draw(0.0, 1.0);
+            let along = |axis: usize| {
+                segment.start[axis] + fraction * (segment.end[axis] - segment.start[axis])
+            };
+            for [x, y] in [segment.start, [along(0), along(1)]] {
+                for x in [x.next_down(), x, x.next_up(), -20.0, draw(-12.0, 17.0)] {
+                    points.extend([y.next_down(), y, y.next_up()].map(|y| [x, y]));
+                }
+            }
+        }
+
+        let inside = points
+            .iter()
+            .filter(|[x, y]| {
+                let point = [*x, *y];
+                let expected = scan_contains(&window.polygons, point);
+                let actual = indexed_contains(&window.polygons, &window.boundary, point);
+                assert_eq!(actual, expected, "({x}, {y})");
+                expected
+            })
+            .count();
+        assert!(inside > 1_000 && points.len() - inside > 1_000);
+    }
 }

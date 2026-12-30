@@ -80,6 +80,79 @@ fn blocked_energy_matches_a_patient_id_keyed_slow_reference() {
     assert_eq!(blocked.design.unit_count(), 8);
 }
 
+#[test]
+fn splits_that_tie_in_exact_arithmetic_count_as_extreme() {
+    for (hundredths, tied_or_larger) in [
+        ([10, 23, 37, 113, 129, 141], 2),
+        ([30, 70, 90, 210, 230, 270], 2),
+        ([11, 52, 98, 77, 131, 164], 4),
+        ([540, 540, 800, 160, 200, 230], 2),
+    ] {
+        let fingerprints = hundredths
+            .iter()
+            .enumerate()
+            .map(|(index, value)| Fingerprint {
+                patient_id: format!("p-{index}"),
+                group: if index < 3 { "A" } else { "B" }.into(),
+                features: vec!["x".into()],
+                values: vec![*value as f64 / 100.0],
+            })
+            .collect::<Vec<_>>();
+        let observed_labels = [true, true, true, false, false, false];
+        let observed = energy_ninths(&hundredths, &observed_labels);
+        let splits = (0_u32..64)
+            .filter(|split| split.count_ones() == 3)
+            .map(|split| (0..6).map(|bit| split >> bit & 1 == 1).collect::<Vec<_>>());
+        assert_eq!(
+            splits
+                .filter(|labels| energy_ninths(&hundredths, labels) >= observed)
+                .count(),
+            tied_or_larger
+        );
+        for seed in 1..=4 {
+            let spec = EnergyDistanceSpec {
+                group_a: "A".into(),
+                group_b: "B".into(),
+                metric: EnergyMetric::Euclidean,
+                permutations: 999,
+                seed,
+            };
+            let shuffles = Shuffles {
+                namespace: NAMESPACE,
+                seed,
+                permutations: spec.permutations,
+                blocks: &one_block(6),
+            };
+            let null = shuffles
+                .labels(&observed_labels)
+                .map(|labels| (energy_ninths(&hundredths, &labels), 1));
+            assert_eq!(
+                patient_level_energy_distance(&fingerprints, &spec)
+                    .expect("energy result")
+                    .p_value,
+                Tails::count_exact((observed, 1), null).p_value(PermutationAlternative::Greater),
+                "{hundredths:?}, seed {seed}"
+            );
+        }
+    }
+}
+
+/// Nine times the energy distance of a 3 vs 3 split, in the integer units of `values`.
+fn energy_ninths(values: &[i128; 6], labels: &[bool]) -> i128 {
+    let mut total = 0;
+    for (left, in_a) in values.iter().zip(labels) {
+        for (right, right_in_a) in values.iter().zip(labels) {
+            let distance = (left - right).abs();
+            total += if in_a == right_in_a {
+                -distance
+            } else {
+                distance
+            };
+        }
+    }
+    total
+}
+
 fn slow_reference(
     fingerprints: &[Fingerprint],
     spec: &EnergyDistanceSpec,

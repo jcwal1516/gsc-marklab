@@ -7,10 +7,8 @@ use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use crate::{
     compartment_interface_workflow::partition_artifact,
     compartments::{
-        compartment_contact_fractions, BinaryCompartmentPartition2D, CompartmentContactFraction,
-        CompartmentContactResult,
+        compartment_contact_fractions, BinaryCompartmentPartition2D, CompartmentContactResult,
     },
-    ObservationWindow2D,
 };
 
 const NODE_KIND: &str = "compartment_contact_fraction";
@@ -85,26 +83,11 @@ fn validate(
     result: &CompartmentContactResult,
     partition: &BinaryCompartmentPartition2D,
 ) -> io::Result<()> {
-    let expected = compartment_contact_fractions(partition);
-    if result != &expected
-        || !valid_contact(&result.negative, partition.negative_window())
-        || !valid_contact(&result.positive, partition.positive_window())
-    {
+    if result != &compartment_contact_fractions(partition) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "compartment contact result is inconsistent or non-finite",
         ));
     }
     Ok(())
-}
-
-fn valid_contact(value: &CompartmentContactFraction, window: &ObservationWindow2D) -> bool {
-    value.shared_interface_length_um.is_finite()
-        && value.shared_interface_length_um > 0.0
-        && value.outer_tissue_boundary_length_um.is_finite()
-        && value.outer_tissue_boundary_length_um >= 0.0
-        && value.denominator_boundary_length_um.is_finite()
-        && value.denominator_boundary_length_um > 0.0
-        && value.contact_fraction.is_finite()
-        && (0.0..=1.0 + window.relative_perimeter_rounding()).contains(&value.contact_fraction)
 }

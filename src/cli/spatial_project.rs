@@ -84,16 +84,22 @@ pub(super) fn memory_budget_bytes(memory_budget_mib: usize) -> Result<usize> {
     Ok(memory_bytes)
 }
 
-fn point_sources(source: &ProjectSourceArgs) -> Result<[ArtifactRef; 2]> {
-    Ok([
+fn point_sources(source: &ProjectSourceArgs) -> Result<Vec<ArtifactRef>> {
+    Ok(vec![
         source_artifact(&source.cells, SOURCE_CELLS_KIND)?,
         source_artifact(&source.mask, SOURCE_WINDOW_KIND)?,
     ])
 }
 
+/// The returned references identify the bytes that the pattern and window were read from.
 pub(super) fn prepare(
     request: PrepareRequest<'_>,
-) -> Result<(SpatialProject, Pattern, ObservationWindow2D)> {
+) -> Result<(
+    SpatialProject,
+    Pattern,
+    ObservationWindow2D,
+    Vec<ArtifactRef>,
+)> {
     let source = request.source;
     let sources = point_sources(source)?;
     let memory_bytes = memory_budget_bytes(request.memory_budget_mib)?;
@@ -112,7 +118,7 @@ pub(super) fn prepare(
         ));
     }
     let project = SpatialProject::open(&source.project, request.store_id, memory_bytes)?;
-    Ok((project, pattern, window))
+    Ok((project, pattern, window, sources))
 }
 
 impl SpatialProject {
@@ -167,7 +173,7 @@ impl SpatialProject {
         &mut self,
         command: SpatialCommand<'_>,
         (pattern, window): (&'a Pattern, &'a ObservationWindow2D),
-        source: &ProjectSourceArgs,
+        sources: Vec<ArtifactRef>,
         config: &'a C,
         build: impl FnOnce(
             &mut MarklabProject,
@@ -180,17 +186,9 @@ impl SpatialProject {
         encode: impl FnOnce(N::Output) -> Result<String>,
     ) -> Result<()> {
         let runtime = native_runtime_provenance()?;
-        let sources = point_sources(source)?;
         let id = command.node_id()?;
-        let node = build(
-            &mut self.catalog,
-            id,
-            pattern,
-            window,
-            config,
-            sources.into(),
-        )
-        .map_err(|error| MarklabError::Validation(error.to_string()))?;
+        let node = build(&mut self.catalog, id, pattern, window, config, sources)
+            .map_err(|error| MarklabError::Validation(error.to_string()))?;
         self.run_and_publish(command, &node, runtime, encode)
     }
 

@@ -10,10 +10,11 @@ use crate::{
 
 use super::{
     kernel::{
-        centered_structure_factor_for_values, observed_power_for_modes,
-        observed_value_power_for_modes, permutation_selected_indices_into,
-        power_for_selected_modes_into, selected_indices_for_marks_into, total_phase_sums_for_modes,
-        BinaryMarkContext, PhaseCache, PhaseSum,
+        amplitude_error, benefits_from_phase_cache, centered_structure_factor_for_values,
+        observed_power_for_modes, observed_value_power_for_modes,
+        permutation_selected_indices_into, power_for_selected_modes_into,
+        selected_indices_for_marks_into, total_phase_sums_for_modes, BinaryMarkContext, PhaseCache,
+        PhaseSum,
     },
     modes::resolvable_modes_for_pattern,
     shells::ShellPlan,
@@ -98,13 +99,27 @@ impl MarkFieldScratch {
 }
 
 impl MarkField<'_> {
-    fn benefits_from_phase_cache(self, point_count: usize, permutations: usize) -> bool {
-        let selected = match self {
+    fn amplitude_error(self, pattern: &Pattern, modes: &[KMode]) -> f64 {
+        match self {
+            Self::Binary(_) | Self::Stratified { .. } => amplitude_error(pattern, modes, 1.0, 0.0),
+            Self::Continuous(values) => {
+                let largest = values
+                    .iter()
+                    .fold(0.0_f64, |largest, value| largest.max(value.abs()));
+                // Probabilities are read in single precision, and their mean adds every cell.
+                let mark_error = (f64::from(f32::EPSILON) / 2.0
+                    + (values.len() as f64 + 4.0) * f64::EPSILON)
+                    * largest;
+                amplitude_error(pattern, modes, largest, mark_error)
+            }
+        }
+    }
+
+    fn selected_count(self) -> usize {
+        match self {
             Self::Binary(context) | Self::Stratified { context, .. } => context.selected_count(),
-            Self::Continuous(_) => point_count,
-        };
-        // Do not precompute all cells for a tiny number of sparse subset visits.
-        selected.saturating_mul(permutations) > point_count.saturating_mul(2)
+            Self::Continuous(values) => values.len(),
+        }
     }
 
     fn scratch(self, cell_count: usize, chunk_size: usize) -> MarkFieldScratch {
@@ -281,7 +296,11 @@ fn permutation_shell_powers(
     let requested_chunk_capacity = options.k_chunk_modes.min(modes.len());
     let cached_modes = spectrum_phase_cache_modes(pattern.len(), requested_chunk_capacity);
     let use_cache = cached_modes > 0
-        && mark_field.benefits_from_phase_cache(pattern.len(), options.n_permutations);
+        && benefits_from_phase_cache(
+            mark_field.selected_count(),
+            pattern.len(),
+            options.n_permutations,
+        );
     let chunk_capacity = if use_cache {
         cached_modes
     } else {
@@ -548,6 +567,7 @@ fn whitened_spectrum(
         observed_shell_power,
         permutation_shell_powers,
         modes.len(),
+        mark_field.amplitude_error(pattern, modes),
         options,
     )
 }

@@ -15,7 +15,7 @@ use super::conditional_multitype_mark::{ConditionalMarkLimitArgs, ConditionalMar
 use super::publish_json;
 use super::worker_identity;
 use super::CliError;
-use super::PosteriorSamplingArgs;
+use super::NutsArgs;
 use marklab_bayes::backend_versions::PYMC_VERSION;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::NullHypothesis;
@@ -51,7 +51,7 @@ pub(crate) struct Args {
     #[command(flatten)]
     pub(crate) hierarchy: MarkHierarchyPriorArgs,
     #[command(flatten)]
-    pub(crate) nuts: PosteriorSamplingArgs,
+    pub(crate) nuts: NutsArgs,
     /// Upper bound on patients.
     #[arg(long)]
     pub(crate) maximum_patients: usize,

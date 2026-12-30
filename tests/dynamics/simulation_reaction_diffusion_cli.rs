@@ -89,16 +89,21 @@ fn fourier_diagnostic_recovers_a_known_two_micrometre_mode() {
 }
 
 #[test]
-fn periodic_diffusion_matches_the_checkerboard_eigenmode_step() {
-    let initial = (0..4)
-        .flat_map(|_| [1.1, 0.9, 1.1, 0.9])
-        .collect::<Vec<_>>();
+fn periodic_diffusion_damps_each_axis_mode_by_its_own_spacing() {
+    // The alternating mode on an axis with spacing h decays by 1 - 4 D dt / h^2, which is 0.96
+    // along x and 0.84 along y.
+    let sign = |index: usize| if index.is_multiple_of(2) { 1.0 } else { -1.0 };
+    let field = |along_x: f64, along_y: f64| {
+        (0..16)
+            .map(|index| 1.0 + along_x * sign(index % 4) + along_y * sign(index / 4))
+            .collect::<Vec<_>>()
+    };
     let input = serde_json::json!({
         "grid_x": 4,
         "grid_y": 4,
         "spacing_x_um": 1.0,
-        "spacing_y_um": 1.0,
-        "initial_row_major": initial,
+        "spacing_y_um": 0.5,
+        "initial_row_major": field(0.1, 0.2),
         "diffusion_um2_per_time": 0.1,
         "reaction": {"model": "linear", "rate_per_time": 0.0}
     });
@@ -107,15 +112,12 @@ fn periodic_diffusion_matches_the_checkerboard_eigenmode_step() {
          --maximum-cell-steps 100",
         input.to_string(),
     );
-    for (index, row) in result["final_state"].as_array().unwrap().iter().enumerate() {
-        let expected = if (index % 4).is_multiple_of(2) {
-            1.096
-        } else {
-            0.904
-        };
+    let rows = result["final_state"].as_array().unwrap();
+    assert_eq!(rows.len(), 16);
+    for (row, expected) in rows.iter().zip(field(0.096, 0.168)) {
         assert!((row["value"].as_f64().unwrap() - expected).abs() < 1e-12);
     }
-    assert!((result["solver"]["maximum_cfl_number"].as_f64().unwrap() - 0.02).abs() < 1e-12);
+    assert!((result["solver"]["maximum_cfl_number"].as_f64().unwrap() - 0.05).abs() < 1e-12);
 }
 
 #[test]

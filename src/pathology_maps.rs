@@ -8,6 +8,7 @@ mod render;
 mod result;
 
 pub use publication::publish_pathology_maps;
+pub(crate) use render::svg_path;
 pub use result::PathologyMapsResult;
 
 use crate::{MarklabError, Result};

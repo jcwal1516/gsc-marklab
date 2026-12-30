@@ -35,7 +35,7 @@ Coordinates CSV only, same row order. Any model, row-major little-endian float32
 
 [Schürch](validation-schurch.md) reg001_A, 1,107 cells, CD3/CD20,
 edges 0/10/25/50/100 µm. Summing `scikit-gstat==1.0.23` scalar curves gave
-exact counts and scaled error 3.98e-15 (limit 1e-12).
+exact counts and scaled error 3.98e-15 (limit 1e-12). [Reference environment](categorical-cooccurrence.md#evidence).
 
 ```bash
 target/spatial-reference-venv/bin/python examples/public-cohorts/compare_variograms.py \

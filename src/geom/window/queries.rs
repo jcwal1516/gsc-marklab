@@ -12,6 +12,7 @@ impl ObservationWindow2D {
             && y_um.is_finite()
             && topology::window_contains(
                 &self.polygons,
+                &self.boundary,
                 [canonical_zero(x_um), canonical_zero(y_um)],
             )
     }

@@ -15,7 +15,7 @@ use super::call_worker;
 use super::publish_json;
 use super::worker_identity;
 use super::CliError;
-use super::PosteriorSamplingArgs;
+use super::NutsArgs;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
 use marklab_core::backend::ClaimStatus;
@@ -66,7 +66,7 @@ pub(crate) struct Args {
     #[arg(long)]
     pub(crate) interaction_prior_sd: f64,
     #[command(flatten)]
-    pub(crate) nuts: PosteriorSamplingArgs,
+    pub(crate) nuts: NutsArgs,
     /// Upper bound on patients.
     #[arg(long)]
     pub(crate) maximum_patients: usize,
@@ -85,7 +85,7 @@ pub(crate) struct Args {
     /// Upper bound on neighbor visits.
     #[arg(long)]
     pub(crate) maximum_neighbor_visits: u64,
-    /// Upper bound on draw observation work.
+    /// Upper bound on 3 × chains × draws per chain × (location rows + marked points).
     #[arg(long)]
     pub(crate) maximum_draw_observation_work: u64,
     /// Upper bound on working bytes.

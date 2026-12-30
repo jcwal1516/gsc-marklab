@@ -35,4 +35,4 @@ target/spatial-reference-venv/bin/python -I examples/public-cohorts/validate_mcm
   ../marklab-data/mcmicro-raw ../marklab-data/mcmicro-validation
 ```
 
-Requires NumPy, tifffile and a new output directory.
+Use the [reference environment](categorical-cooccurrence.md#evidence) and a new output directory.

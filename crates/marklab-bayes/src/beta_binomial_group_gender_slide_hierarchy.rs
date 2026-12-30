@@ -1,7 +1,7 @@
 use crate::is_worker_timeout;
 use crate::validation::require_identifier;
 use crate::validation::{
-    claim_if_complete, is_sha256, validate_fit_state,
+    claim_if_complete, differs_from_observed, is_sha256, mean, validate_fit_state,
     validate_mcse_summary as validate_supported_summary, SummarySupport,
 };
 
@@ -453,10 +453,10 @@ impl BetaBinomialGroupGenderSlideHierarchyWorkerResult {
             row.3 += slide.successes;
             row.4 += slide.trials;
         }
-        for (actual, (patient_id, expected)) in self.patients.iter().zip(aggregates) {
+        for (actual, (patient_id, expected)) in self.patients.iter().zip(&aggregates) {
             validate_summary(&actual.random_log_odds_effect, SummarySupport::Real)?;
             validate_summary(&actual.posterior_probability, SummarySupport::Unit)?;
-            if actual.patient_id != patient_id
+            if actual.patient_id != *patient_id
                 || actual.group != expected.0
                 || actual.gender != expected.1
                 || actual.slide_count != expected.2
@@ -487,6 +487,18 @@ impl BetaBinomialGroupGenderSlideHierarchyWorkerResult {
                 ));
             }
         }
+        let proportion =
+            |patient: &(&str, &str, u32, u64, u64)| patient.3 as f64 / patient.4 as f64;
+        let patients = || aggregates.values();
+        let group_mean =
+            |group: &str| mean(patients().filter(|row| row.0 == group).map(proportion));
+        let gender_mean =
+            |gender: &str| mean(patients().filter(|row| row.1 == gender).map(proportion));
+        let slide_deviation = mean(request.slides.iter().map(|slide| {
+            let patient = proportion(&aggregates[slide.patient_id.as_str()]);
+            (slide.successes as f64 / slide.trials as f64 - patient).abs()
+        }));
+        let model = &request.model;
         let predictive = &self.posterior_predictive;
         if predictive.observed_total_successes
             != request
@@ -494,6 +506,18 @@ impl BetaBinomialGroupGenderSlideHierarchyWorkerResult {
                 .iter()
                 .map(|slide| slide.successes)
                 .sum::<u64>()
+            || differs_from_observed(
+                predictive.observed_patient_group_mean_proportion_difference,
+                group_mean(&model.comparison_group) - group_mean(&model.reference_group),
+            )
+            || differs_from_observed(
+                predictive.observed_patient_gender_mean_proportion_difference,
+                gender_mean(&model.comparison_gender) - gender_mean(&model.reference_gender),
+            )
+            || differs_from_observed(
+                predictive.observed_mean_absolute_slide_patient_deviation,
+                slide_deviation,
+            )
             || ![
                 predictive.replicated_total_successes_mean,
                 predictive.observed_patient_group_mean_proportion_difference,

@@ -40,7 +40,6 @@ pub struct ContainedPatchBinaryNucleusAreaContrast {
     expected_patches_artifact_id: ArtifactId,
     patch_context_artifact_id: ArtifactId,
     patch_footprints_artifact_id: ArtifactId,
-    cell_patch_producer_artifact_id: ArtifactId,
     cell_patch_assignment_artifact_id: ArtifactId,
     cell_patch_edge_artifact_id: ArtifactId,
 }
@@ -358,7 +357,6 @@ pub fn contained_patch_binary_nucleus_area_contrast(
         expected_patches_artifact_id: link.expected_patches_artifact_id(),
         patch_context_artifact_id: link.patch_context_artifact_id(),
         patch_footprints_artifact_id: link.patch_footprints_artifact_id(),
-        cell_patch_producer_artifact_id: link.producer_artifact_id(),
         cell_patch_assignment_artifact_id: link_artifacts.assignment_artifact_id(),
         cell_patch_edge_artifact_id: link_artifacts.edge_artifact_id(),
     })

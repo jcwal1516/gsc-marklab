@@ -7,7 +7,7 @@ use std::{
 
 use cap_std::fs::{Dir, OpenOptions};
 
-use crate::{artifact::is_identifier, ArtifactSchema, ContentDigest};
+use crate::{artifact::is_identifier, ContentDigest};
 
 use super::{
     api::DurableProjectLimits,
@@ -17,11 +17,11 @@ use super::{
     wire::{
         canonical_compact, canonical_pretty, decode_canonical_compact, decode_canonical_pretty,
         ensure_size, parse_digest, valid_digest, ExecutionWire, LatestExecutionWire,
-        LedgerHeadWire, ProjectHeadWire, StoreWire, EXECUTION_FORMAT, FORMAT_VERSION, HEAD_PATH,
-        LEDGER_PATH, MAX_EXECUTION_INPUTS, PENDING_PATH, PROJECT_FORMAT, STORE_DIRECTORY, STORE_ID,
-        STORE_POLICY,
+        LedgerHeadWire, PendingWire, ProjectHeadWire, StoreWire, EXECUTION_FORMAT, FORMAT_VERSION,
+        HEAD_PATH, LEDGER_PATH, MAX_EXECUTION_INPUTS, PENDING_FORMAT, PENDING_PATH, PROJECT_FORMAT,
+        STORE_DIRECTORY, STORE_ID, STORE_POLICY,
     },
-    DurableProjectError, NativeRuntimeProvenance,
+    DurableProjectError,
 };
 
 pub(super) fn open_or_initialize_state(
@@ -29,25 +29,24 @@ pub(super) fn open_or_initialize_state(
     root_path: &Path,
     limits: DurableProjectLimits,
 ) -> Result<(ProjectHeadWire, Vec<ExecutionWire>), DurableProjectError> {
-    let head_exists = path_exists(root, HEAD_PATH)?;
     let ledger_exists = path_exists(root, LEDGER_PATH)?;
-    match (head_exists, ledger_exists) {
-        (false, false) => {
-            create_empty_ledger(root)?;
-            let head = empty_head(generate_project_id(root_path)?);
-            write_head(root, &head, limits)?;
-            Ok((head, Vec::new()))
+    if path_exists(root, HEAD_PATH)? {
+        if !ledger_exists {
+            return Err(DurableProjectError::IncompleteProjectState);
         }
-        (true, true) => {
-            let head = read_head(root, limits)?;
-            let (ledger, byte_len) = read_ledger(root, limits)?;
-            if !path_exists(root, PENDING_PATH)? {
-                validate_head_against_ledger(&head, &ledger, byte_len)?;
-            }
-            Ok((head, ledger))
-        }
-        _ => Err(DurableProjectError::IncompleteProjectState),
+        return Ok((read_head(root, limits)?, read_ledger(root, limits)?));
     }
+    if !ledger_exists {
+        create_empty_ledger(root)?;
+    } else if path_exists(root, PENDING_PATH)?
+        || !read_bounded(root, LEDGER_PATH, limits.maximum_ledger_bytes)?.is_empty()
+    {
+        // Only an empty ledger can precede the first head.
+        return Err(DurableProjectError::IncompleteProjectState);
+    }
+    let head = empty_head(generate_project_id(root_path)?);
+    write_head(root, &head, limits)?;
+    Ok((head, Vec::new()))
 }
 
 fn empty_head(project_id: String) -> ProjectHeadWire {
@@ -130,13 +129,18 @@ fn validate_head_shape(head: &ProjectHeadWire) -> Result<(), DurableProjectError
 fn read_ledger(
     root: &Dir,
     limits: DurableProjectLimits,
-) -> Result<(Vec<ExecutionWire>, u64), DurableProjectError> {
-    let bytes = read_bounded(root, LEDGER_PATH, limits.maximum_ledger_bytes)?;
-    if bytes.is_empty() {
-        return Ok((Vec::new(), 0));
+) -> Result<Vec<ExecutionWire>, DurableProjectError> {
+    let mut bytes = read_bounded(root, LEDGER_PATH, limits.maximum_ledger_bytes)?;
+    let complete = bytes
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |newline| newline + 1);
+    if complete < bytes.len() {
+        discard_torn_append(root, limits, complete, &bytes[complete..])?;
+        bytes.truncate(complete);
     }
-    if bytes.last() != Some(&b'\n') {
-        return Err(DurableProjectError::TruncatedLedger);
+    if bytes.is_empty() {
+        return Ok(Vec::new());
     }
     let mut ledger = Vec::new();
     let mut previous_digest = None;
@@ -185,10 +189,53 @@ fn read_ledger(
         previous_time = entry.recorded_unix_ms;
         ledger.push(entry);
     }
-    Ok((
-        ledger,
-        u64::try_from(bytes.len()).map_err(|_| DurableProjectError::LedgerSequenceOverflow)?,
-    ))
+    Ok(ledger)
+}
+
+/// Cut an interrupted append off the ledger. The pending file holds the whole record, so the torn
+/// bytes must be its beginning, and recovery appends it again.
+fn discard_torn_append(
+    root: &Dir,
+    limits: DurableProjectLimits,
+    complete: usize,
+    torn: &[u8],
+) -> Result<(), DurableProjectError> {
+    let Some(pending) = read_pending(root, limits)? else {
+        return Err(DurableProjectError::TruncatedLedger);
+    };
+    if !canonical_compact(&pending.execution, "execution record")?.starts_with(torn) {
+        return Err(DurableProjectError::TruncatedLedger);
+    }
+    let length =
+        u64::try_from(complete).map_err(|_| DurableProjectError::LedgerSequenceOverflow)?;
+    let mut options = OpenOptions::new();
+    options.write(true);
+    root.open_with(LEDGER_PATH, &options)
+        .and_then(|file| file.set_len(length).and_then(|()| file.sync_all()))
+        .map_err(|source| DurableProjectError::Io {
+            operation: "discard torn execution ledger append",
+            path: LEDGER_PATH.to_owned(),
+            source,
+        })
+}
+
+pub(super) fn read_pending(
+    root: &Dir,
+    limits: DurableProjectLimits,
+) -> Result<Option<PendingWire>, DurableProjectError> {
+    if !path_exists(root, PENDING_PATH)? {
+        return Ok(None);
+    }
+    let bytes = read_bounded(root, PENDING_PATH, limits.maximum_control_bytes)?;
+    let pending: PendingWire = decode_canonical_pretty(PENDING_PATH, &bytes)?;
+    if pending.format != PENDING_FORMAT || pending.version != FORMAT_VERSION {
+        return Err(DurableProjectError::UnsupportedVersion {
+            path: PENDING_PATH.to_owned(),
+            observed: pending.version,
+        });
+    }
+    validate_execution(&pending.execution)?;
+    Ok(Some(pending))
 }
 
 pub(super) fn validate_execution(entry: &ExecutionWire) -> Result<(), DurableProjectError> {
@@ -219,18 +266,6 @@ pub(super) fn validate_execution(entry: &ExecutionWire) -> Result<(), DurablePro
     if let Some(previous) = &entry.previous_record_digest {
         parse_digest(previous)?;
     }
-    parse_digest(&entry.identity.node.spec_digest)?;
-    parse_digest(&entry.identity.configuration_digest)?;
-    parse_digest(&entry.identity.execution_policy_digest)?;
-    parse_digest(&entry.identity.cache_key)?;
-    for input in &entry.identity.inputs {
-        input.to_artifact_ref()?;
-    }
-    ArtifactSchema::new(
-        entry.identity.result_schema.id.clone(),
-        entry.identity.result_schema.version,
-    )?;
-    NativeRuntimeProvenance::from_wire(entry.identity.runtime.clone())?;
     super::execution::record_from_entry(entry)?;
     Ok(())
 }

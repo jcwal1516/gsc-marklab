@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use crate::{
     common::{bounded_label, identifier_error},
-    output::read_result_document_path_or_dir,
+    output::{read_result_document_path_or_dir, write_json},
     prepost::{compare_multimodal_prepost, compare_multimodal_prepost_for_patient},
     MarklabError, MultimodalResult, OutputWriter, PatientId, Result, ResultDocument,
 };
@@ -38,12 +38,12 @@ pub(in crate::cli) fn prepost(
     };
     let document = ResultDocument::multimodal_prepost(delta);
     OutputWriter::write_comparison_transaction(&document, out, |staging| {
-        super::analyze::write_pretty_json(
-            &staging.join("pre_result_summary.json"),
+        write_json(
+            staging.join("pre_result_summary.json"),
             &pre_result.fused_cell_summary,
         )?;
-        super::analyze::write_pretty_json(
-            &staging.join("post_result_summary.json"),
+        write_json(
+            staging.join("post_result_summary.json"),
             &post_result.fused_cell_summary,
         )
     })
@@ -57,9 +57,9 @@ pub(in crate::cli) fn batch(manifest: PathBuf, out: PathBuf) -> Result<()> {
         |row| row.id.as_str(),
     )?;
     for (row_number, row, row_out) in planned {
-        if option_path_is_present(&row.pre) || option_path_is_present(&row.post) {
-            let pre = required_manifest_path(&manifest, row_number, "pre", &row.pre)?;
-            let post = required_manifest_path(&manifest, row_number, "post", &row.post)?;
+        if row.pre.is_some() || row.post.is_some() {
+            let pre = required_manifest_path(&manifest, row_number, "pre", row.pre)?;
+            let post = required_manifest_path(&manifest, row_number, "post", row.post)?;
             let declared_patient = row
                 .patient_id
                 .map(|value| {
@@ -80,13 +80,12 @@ pub(in crate::cli) fn batch(manifest: PathBuf, out: PathBuf) -> Result<()> {
                 row_number
             );
         } else {
-            let he_cells =
-                required_manifest_path(&manifest, row_number, "he_cells", &row.he_cells)?;
+            let he_cells = required_manifest_path(&manifest, row_number, "he_cells", row.he_cells)?;
             let ihc_cells =
-                required_manifest_path(&manifest, row_number, "ihc_cells", &row.ihc_cells)?;
+                required_manifest_path(&manifest, row_number, "ihc_cells", row.ihc_cells)?;
             let landmarks =
-                required_manifest_path(&manifest, row_number, "landmarks", &row.landmarks)?;
-            let config = required_manifest_path(&manifest, row_number, "config", &row.config)?;
+                required_manifest_path(&manifest, row_number, "landmarks", row.landmarks)?;
+            let config = required_manifest_path(&manifest, row_number, "config", row.config)?;
             let case_id = required_manifest_id(&manifest, row_number, "case_id", row.case_id)?;
             let timepoint =
                 required_manifest_id(&manifest, row_number, "timepoint", row.timepoint)?;
@@ -116,10 +115,13 @@ fn required_manifest_id(
 ) -> Result<String> {
     match value {
         Some(value) if bounded_label(&value) => Ok(value),
-        Some(value) if !value.is_empty() => Err(MarklabError::Validation(identifier_error(
-            format_args!("{} row {}: {}", manifest.display(), row_number, field),
-        ))),
-        _ => bail!(
+        Some(_) => Err(MarklabError::Validation(identifier_error(format_args!(
+            "{} row {}: {}",
+            manifest.display(),
+            row_number,
+            field
+        )))),
+        None => bail!(
             "{} row {}: {} is required",
             manifest.display(),
             row_number,
@@ -132,23 +134,17 @@ fn required_manifest_path(
     manifest: &Path,
     row_number: usize,
     field: &str,
-    value: &Option<PathBuf>,
+    value: Option<PathBuf>,
 ) -> Result<PathBuf> {
     match value {
-        Some(path) if !path.as_os_str().is_empty() => Ok(path.clone()),
-        _ => bail!(
+        Some(path) => Ok(path),
+        None => bail!(
             "{} row {}: {} is required",
             manifest.display(),
             row_number,
             field
         ),
     }
-}
-
-fn option_path_is_present(value: &Option<PathBuf>) -> bool {
-    value
-        .as_ref()
-        .is_some_and(|path| !path.as_os_str().is_empty())
 }
 
 fn read_analysis_result_path_or_dir(path: &Path) -> Result<MultimodalResult> {

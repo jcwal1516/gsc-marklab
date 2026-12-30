@@ -105,4 +105,34 @@ fn vascular_density_interface_and_agent_modules_exchange_declared_state() {
     assert_eq!(second["intervals"].as_array().unwrap().len(), 2);
     assert_eq!(second["intervals"][1]["agent_count"], 0);
     assert_eq!(second["intervals"][1]["agent_events"], 0);
+
+    // With births only, every event adds one agent, numbered on from the previous interval.
+    specification["numerics"]["coupled_intervals"] = serde_json::json!(3);
+    specification["coupling"]["agent_hypoxia_death_rate"] = serde_json::json!(0.0);
+    specification["coupling"]["interface_density_speed_weight"] = serde_json::json!(0.0);
+    specification["agents"]["species_a"]["birth_rate"] = serde_json::json!(1.5);
+    specification["agents"]["maximum_pair_visits_per_interval"] = serde_json::json!(100_000);
+    let growing = run("simulate mechanistic-tissue", specification.to_string());
+    let intervals = growing["intervals"].as_array().unwrap();
+    let births = intervals
+        .iter()
+        .map(|interval| interval["agent_events"].as_u64().unwrap())
+        .collect::<Vec<_>>();
+    assert!(births.iter().all(|count| *count > 0), "{births:?}");
+    let total = births.iter().sum::<u64>();
+    assert!(total < 100);
+    assert_eq!(intervals[2]["agent_count"], total + 1);
+    let mut identities = growing["final_agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|agent| agent["agent_id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    let mut expected = (1..=total)
+        .map(|birth| format!("sim-{birth}"))
+        .chain(["a1".to_owned()])
+        .collect::<Vec<_>>();
+    identities.sort();
+    expected.sort();
+    assert_eq!(identities, expected);
 }

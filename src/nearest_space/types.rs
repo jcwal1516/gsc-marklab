@@ -201,7 +201,7 @@ pub struct NearestSpaceGeometrySummary {
     pub point_count: usize,
     pub maximum_radius_um: f64,
     pub nearest_query_count: usize,
-    /// Estimated storage for geometry, probes and curves, excluding temporary envelope workspace.
+    /// Estimated storage for geometry, probes, curves and one envelope workspace.
     pub estimated_storage_bytes: usize,
     pub logical_digest: String,
     pub nearest_neighbor_owner: NearestNeighborOwner,

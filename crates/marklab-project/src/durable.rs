@@ -212,6 +212,95 @@ mod tests {
     }
 
     #[test]
+    fn a_torn_ledger_append_recovers_from_the_pending_record() {
+        for prior_commits in [0, 1] {
+            let directory = tempfile::tempdir().expect("tempdir");
+            let ledger_path = directory.path().join(LEDGER_PATH);
+            let mut project =
+                DurableProject::open_or_create(directory.path(), limits()).expect("project");
+            if prior_commits == 1 {
+                let mut first = request();
+                first.cache_key = ContentDigest::from_bytes(b"first cache key");
+                project
+                    .commit_success(&first, "application/result", b"first")
+                    .expect("first commit");
+            }
+            let complete = fs::read(&ledger_path).expect("prior ledger").len();
+            project
+                .commit_success_with_fault(
+                    &request(),
+                    "application/result",
+                    b"result",
+                    CommitFault::AfterLedgerAppend,
+                )
+                .expect_err("injected failure");
+            drop(project);
+            let ledger = fs::read(&ledger_path).expect("appended ledger");
+            let pending_path = directory.path().join(PENDING_PATH);
+            let pending = fs::read(&pending_path).expect("pending record");
+
+            let mut foreign = ledger[..complete + 20].to_vec();
+            foreign[complete + 10] ^= 1;
+            fs::write(&ledger_path, &foreign).expect("foreign tail");
+            assert!(matches!(
+                DurableProject::open_or_create(directory.path(), limits()),
+                Err(DurableProjectError::TruncatedLedger)
+            ));
+            assert_eq!(fs::read(&ledger_path).expect("kept ledger"), foreign);
+
+            let head_path = directory.path().join(wire::HEAD_PATH);
+            let head = fs::read(&head_path).expect("prior head");
+            let record = ledger.len() - complete;
+            for torn in [1, record / 2, record - 1] {
+                fs::write(&ledger_path, &ledger[..complete + torn]).expect("torn ledger");
+                fs::write(&pending_path, &pending).expect("pending record");
+                fs::write(&head_path, &head).expect("prior head");
+                let recovered = DurableProject::open_or_create(directory.path(), limits())
+                    .unwrap_or_else(|error| panic!("{torn} of {record} bytes: {error}"));
+                assert_eq!(
+                    recovered.open_report().action(),
+                    DurableRecoveryAction::CompletedPendingExecution
+                );
+                assert_eq!(recovered.execution_count(), prior_commits + 1);
+                assert_eq!(fs::read(&ledger_path).expect("recovered ledger"), ledger);
+                assert!(!pending_path.exists());
+            }
+
+            fs::write(&ledger_path, &ledger[..ledger.len() - 1]).expect("torn ledger");
+            assert!(matches!(
+                DurableProject::open_or_create(directory.path(), limits()),
+                Err(DurableProjectError::TruncatedLedger)
+            ));
+        }
+    }
+
+    #[test]
+    fn a_crash_between_the_empty_ledger_and_the_first_head_starts_a_new_project() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let head_path = directory.path().join(wire::HEAD_PATH);
+        drop(DurableProject::open_or_create(directory.path(), limits()).expect("project"));
+        fs::remove_file(&head_path).expect("crash before the first head");
+        let mut project =
+            DurableProject::open_or_create(directory.path(), limits()).expect("restarted");
+        let project_id = project.project_id().to_owned();
+        project
+            .commit_success(&request(), "application/result", b"result")
+            .expect("commit");
+        drop(project);
+        let reopened =
+            DurableProject::open_or_create(directory.path(), limits()).expect("reopened");
+        assert_eq!(reopened.project_id(), project_id);
+        assert_eq!(reopened.execution_count(), 1);
+        drop(reopened);
+
+        fs::remove_file(&head_path).expect("lost head");
+        assert!(matches!(
+            DurableProject::open_or_create(directory.path(), limits()),
+            Err(DurableProjectError::IncompleteProjectState)
+        ));
+    }
+
+    #[test]
     fn object_limit_rejects_before_publication_or_control_state_mutation() {
         let directory = tempfile::tempdir().expect("tempdir");
         let small_limits =

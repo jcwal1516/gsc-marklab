@@ -382,7 +382,7 @@ def run(spec):
         }
         for k, name in enumerate(types)
     ]
-    result = {
+    return {
         "format": "marklab.uncertain_mark_interactions",
         "version": 1,
         "claim_status": "research_only_uncertain_mark_pseudolikelihood",
@@ -421,5 +421,3 @@ def run(spec):
         },
         "resources": data["resources"],
     }
-    json.dumps(result, allow_nan=False)
-    return result

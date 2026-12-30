@@ -163,30 +163,22 @@ def summarize(config: dict[str, Any], prior: dict[str, Any]) -> dict[str, Any]:
     probability = float(
         stats.norm.sf((config["decision_threshold"] - posterior_mean) / posterior_sd)
     )
-    loo_elpd = 0.0
-    total = float(observations.sum())
-    for observation in observations:
-        leave_variance = 1.0 / (
-            1.0 / prior_variance + (len(observations) - 1) / observation_variance
-        )
-        leave_mean = leave_variance * (
-            prior["prior_mean"] / prior_variance
-            + (total - float(observation)) / observation_variance
-        )
-        loo_elpd += float(
-            stats.norm.logpdf(
-                observation,
-                loc=leave_mean,
-                scale=math.sqrt(observation_variance + leave_variance),
-            )
-        )
+    leave_variance = 1.0 / (1.0 / prior_variance + (len(observations) - 1) / observation_variance)
+    leave_means = leave_variance * (
+        prior["prior_mean"] / prior_variance
+        + (observations.sum() - observations) / observation_variance
+    )
+    loo_terms = stats.norm.logpdf(
+        observations, loc=leave_means, scale=math.sqrt(observation_variance + leave_variance)
+    )
     return {
         **prior,
         "posterior_mean": float(posterior_mean),
         "posterior_sd": posterior_sd,
         "probability_above_threshold": probability,
         "decision": probability >= config["probability_threshold"],
-        "loo_elpd": loo_elpd,
+        # WHY: cumsum adds in input order; a pairwise sum would change the last digits.
+        "loo_elpd": float(np.cumsum(loo_terms)[-1]),
     }
 
 

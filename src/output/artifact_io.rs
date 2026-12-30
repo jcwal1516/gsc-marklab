@@ -30,7 +30,7 @@ pub(crate) fn quoted_csv_field(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
 }
 
-pub(super) fn write_json(path: PathBuf, value: &impl Serialize) -> Result<()> {
+pub(crate) fn write_json(path: PathBuf, value: &(impl Serialize + ?Sized)) -> Result<()> {
     validate_serializable_finite(value).map_err(|error| {
         MarklabError::Compute(format!(
             "output artifact contains invalid floating-point data: {error}"

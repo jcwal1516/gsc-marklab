@@ -6,11 +6,8 @@ use crate::{
     },
     permutation::{
         envelopes::GlobalEnvelope,
-        labels::{
-            marked_count, permute_fixed_count, permute_fixed_count_indices,
-            permute_fixed_count_into,
-        },
-        stratified::{permute_within_strata, StratifiedPermutationPlan},
+        labels::{marked_count, permute_fixed_count, permute_fixed_count_into},
+        stratified::StratifiedPermutationPlan,
     },
 };
 use approx::assert_abs_diff_eq;
@@ -40,24 +37,6 @@ fn fixed_count_permutation_preserves_marked_count_and_seed_reproducibility() {
     assert_eq!(marked_count(&first), 3);
     assert_eq!(first, second);
     assert_ne!(first, different);
-}
-
-#[test]
-fn fixed_count_permutation_indices_match_label_permutation() {
-    let labels = permute_fixed_count(12, 5, 123).expect("labels");
-    let indices = permute_fixed_count_indices(12, 5, 123).expect("indices");
-
-    assert_eq!(indices.len(), 5);
-    assert!(indices.windows(2).all(|pair| pair[0] < pair[1]));
-    assert!(indices.iter().all(|index| *index < labels.len()));
-    assert_eq!(
-        labels
-            .iter()
-            .enumerate()
-            .filter_map(|(index, label)| (*label == 1).then_some(index))
-            .collect::<Vec<_>>(),
-        indices
-    );
 }
 
 #[test]
@@ -96,19 +75,7 @@ fn fixed_count_permutation_labels_can_reuse_caller_scratch() {
 }
 
 #[test]
-fn stratified_permutation_preserves_mark_count_per_stratum() {
-    let labels = [1, 1, 0, 0, 1, 0, 0, 0];
-    let strata = [10_u16, 10, 10, 10, 20, 20, 20, 20];
-
-    let permuted = permute_within_strata(&labels, &strata, 123).expect("stratified permutation");
-
-    assert_eq!(permuted.len(), labels.len());
-    assert_eq!(marked_count(&permuted[0..4]), 2);
-    assert_eq!(marked_count(&permuted[4..8]), 1);
-}
-
-#[test]
-fn stratified_permutation_plan_matches_wrapper_and_reuses_scratch() {
+fn stratified_permutation_preserves_mark_count_per_stratum_and_reuses_scratch() {
     let labels = [1, 1, 0, 0, 1, 0, 0, 0];
     let strata = [10_u16, 10, 10, 10, 20, 20, 20, 20];
     let plan = StratifiedPermutationPlan::new(&labels, &strata).expect("plan");
@@ -116,10 +83,11 @@ fn stratified_permutation_plan_matches_wrapper_and_reuses_scratch() {
     let mut stratum_labels = Vec::with_capacity(plan.maximum_stratum_size());
 
     for seed in [123, 456, 789] {
-        let expected = permute_within_strata(&labels, &strata, seed).expect("wrapper");
         plan.permute_into(seed, &mut output, &mut stratum_labels)
-            .expect("planned permutation");
-        assert_eq!(output, expected);
+            .expect("stratified permutation");
+        assert_eq!(output.len(), labels.len());
+        assert_eq!(marked_count(&output[0..4]), 2);
+        assert_eq!(marked_count(&output[4..8]), 1);
     }
     assert_eq!(output.capacity(), labels.len());
     assert_eq!(stratum_labels.capacity(), plan.maximum_stratum_size());

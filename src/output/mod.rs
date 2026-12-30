@@ -1,6 +1,7 @@
 mod artifact_io;
 pub(crate) use artifact_io::quoted_csv_field;
-mod artifact_plan;
+#[cfg(feature = "cli")]
+pub(crate) use artifact_io::write_json;
 #[cfg(feature = "cli")]
 mod classical;
 #[cfg(feature = "parquet")]
@@ -10,7 +11,7 @@ mod document;
 mod exclusive_file;
 mod figures;
 #[cfg(feature = "cli")]
-pub(crate) use exclusive_file::publish_exclusive_file;
+pub(crate) use exclusive_file::{publish_exclusive_file, require_new_outputs};
 pub(crate) use figures::xml_text;
 mod manifest;
 mod marked_artifacts;
@@ -21,6 +22,8 @@ mod multimodal_result_artifacts;
 mod nearest_space;
 mod result_types;
 mod transaction;
+#[cfg(feature = "cli")]
+pub(crate) use transaction::require_new_or_empty_directory;
 pub(crate) use transaction::OutputTransaction;
 mod writer;
 

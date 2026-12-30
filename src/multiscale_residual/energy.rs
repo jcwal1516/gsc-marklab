@@ -7,8 +7,8 @@ pub struct RelativeScaleEnergies {
     pub block_mean: f64,
 }
 
-pub fn relative_scale_energies_from_field(
-    field: &[f32],
+pub fn relative_scale_energies_from_field<T: Copy + Into<f64>>(
+    field: &[T],
     width: usize,
     height: usize,
 ) -> Option<RelativeScaleEnergies> {
@@ -19,7 +19,7 @@ pub fn relative_scale_energies_from_field(
     let total = population_variance(
         field
             .iter()
-            .map(|value| f64::from(*value))
+            .map(|value| (*value).into())
             .collect::<Vec<_>>()
             .as_slice(),
     )?;
@@ -48,19 +48,23 @@ pub fn relative_scale_energies_from_field(
     })
 }
 
-fn neighbor_difference_energy(field: &[f32], width: usize, height: usize) -> f64 {
+fn neighbor_difference_energy<T: Copy + Into<f64>>(
+    field: &[T],
+    width: usize,
+    height: usize,
+) -> f64 {
     let mut total = 0.0;
     let mut count = 0;
     for y in 0..height {
         for x in 0..width {
-            let value = f64::from(field[y * width + x]);
+            let value: f64 = field[y * width + x].into();
             if x + 1 < width {
-                let delta = value - f64::from(field[y * width + x + 1]);
+                let delta = value - field[y * width + x + 1].into();
                 total += delta * delta;
                 count += 1;
             }
             if y + 1 < height {
-                let delta = value - f64::from(field[(y + 1) * width + x]);
+                let delta = value - field[(y + 1) * width + x].into();
                 total += delta * delta;
                 count += 1;
             }
@@ -73,7 +77,12 @@ fn neighbor_difference_energy(field: &[f32], width: usize, height: usize) -> f64
     }
 }
 
-fn block_means(field: &[f32], width: usize, height: usize, block: usize) -> Vec<f64> {
+fn block_means<T: Copy + Into<f64>>(
+    field: &[T],
+    width: usize,
+    height: usize,
+    block: usize,
+) -> Vec<f64> {
     let mut means = Vec::new();
     for y0 in (0..height).step_by(block) {
         for x0 in (0..width).step_by(block) {
@@ -81,7 +90,7 @@ fn block_means(field: &[f32], width: usize, height: usize, block: usize) -> Vec<
             let mut count = 0;
             for y in y0..(y0 + block).min(height) {
                 for x in x0..(x0 + block).min(width) {
-                    sum += f64::from(field[y * width + x]);
+                    sum += field[y * width + x].into();
                     count += 1;
                 }
             }

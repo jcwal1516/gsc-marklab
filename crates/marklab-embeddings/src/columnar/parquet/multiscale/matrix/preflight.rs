@@ -18,9 +18,12 @@ use crate::{
 
 pub(super) use super::super::super::physical::parquet_failure;
 use super::super::super::{
-    columns::{read_column_chunk, validate_application_metadata, validate_row_counts},
+    columns::{
+        read_column_chunk, validate_application_metadata, validate_page_sequence,
+        validate_row_counts,
+    },
     physical::{
-        read_data_page, validate_f32, validate_level_stream, validate_row_group_tree,
+        validate_f32, validate_level_stream, validate_plain_strings, validate_row_group_tree,
         validate_strings,
     },
 };
@@ -178,7 +181,14 @@ pub(super) fn prepare_reader<R: Read + Seek + ?Sized>(
         |start, end, column, group_start, rows| {
             let chunk =
                 read_column_chunk(reader, start, end, raw_retained, &mut retained, budgets)?;
-            validate_pages(&chunk, start, start, end, column, group_start, rows, table)
+            validate_pages_profile(
+                &chunk,
+                column,
+                group_start,
+                rows,
+                table.dimension(),
+                Some(table),
+            )
         },
     )?;
     let row_group_count = raw.row_groups.len();
@@ -245,126 +255,78 @@ where
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn validate_pages(
-    bytes: &[u8],
-    base_offset: usize,
-    start: usize,
-    end: usize,
-    column_index: usize,
-    group_start_row: usize,
-    group_rows: usize,
-    table: &dyn MultiscaleMatrixTable,
-) -> Result<usize, ColumnarError> {
-    validate_pages_profile(
-        bytes,
-        base_offset,
-        start,
-        end,
-        column_index,
-        group_start_row,
-        group_rows,
-        table.dimension(),
-        Some(table),
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(in crate::columnar::parquet) fn validate_pages_profile(
-    bytes: &[u8],
-    base_offset: usize,
-    start: usize,
-    end: usize,
+    chunk: &[u8],
     column_index: usize,
     group_start_row: usize,
     group_rows: usize,
     dimension: u32,
     table: Option<&dyn MultiscaleMatrixTable>,
 ) -> Result<usize, ColumnarError> {
-    let mut cursor = start;
-    let mut page_count = 0_usize;
-    let mut page_start_row = 0_usize;
-    while cursor < end {
-        let physical =
-            read_data_page(bytes, base_offset, cursor, end, ParquetFailure::InvalidPage)?;
-        let page = physical
-            .header
-            .data_page_header_v2
-            .as_ref()
-            .ok_or_else(|| parquet_failure(ParquetFailure::InvalidPage))?;
-        let rows = usize::try_from(page.num_rows)
-            .map_err(|_| parquet_failure(ParquetFailure::InvalidPage))?;
-        let values = usize::try_from(page.num_values)
-            .map_err(|_| parquet_failure(ParquetFailure::InvalidPage))?;
-        let definition_bytes = usize::try_from(page.definition_levels_byte_length)
-            .map_err(|_| parquet_failure(ParquetFailure::InvalidPage))?;
-        let repetition_bytes = usize::try_from(page.repetition_levels_byte_length)
-            .map_err(|_| parquet_failure(ParquetFailure::InvalidPage))?;
-        let level_bytes = definition_bytes
-            .checked_add(repetition_bytes)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        let expected_values = if column_index == 1 {
-            rows.checked_mul(usize::try_from(dimension).map_err(|_| ColumnarError::SizeOverflow)?)
-                .ok_or(ColumnarError::SizeOverflow)?
-        } else {
-            rows
-        };
-        if rows == 0
-            || rows > group_rows.saturating_sub(page_start_row)
-            || values != expected_values
-            || page.num_nulls != 0
-            || level_bytes > physical.body.len()
-            || (column_index == 1 && (definition_bytes == 0 || repetition_bytes == 0))
-            || (column_index != 1 && level_bytes != 0)
-            || page_start_row
-                .checked_add(rows)
-                .is_none_or(|value| value > group_rows)
-        {
-            return Err(parquet_failure(ParquetFailure::InvalidPage));
-        }
-        let body = physical.body;
-        let absolute_start = group_start_row
-            .checked_add(page_start_row)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        if column_index == 1 {
-            let repetition = body
-                .get(..repetition_bytes)
-                .ok_or_else(|| parquet_failure(ParquetFailure::InvalidPage))?;
-            let definition = body
-                .get(repetition_bytes..level_bytes)
-                .ok_or_else(|| parquet_failure(ParquetFailure::InvalidPage))?;
-            validate_level_stream(
-                repetition,
-                expected_values,
-                LevelPattern::FixedListRepetition {
-                    dimension: usize::try_from(dimension)
-                        .map_err(|_| ColumnarError::SizeOverflow)?,
-                },
-            )?;
-            validate_level_stream(definition, expected_values, LevelPattern::AllOne)?;
-        }
-        let values = body
-            .get(level_bytes..)
-            .ok_or_else(|| parquet_failure(ParquetFailure::InvalidPage))?;
-        if let Some(table) = table {
-            validate_plain_values(values, column_index, absolute_start, rows, table)?;
-        } else if column_index == 1 {
-            validate_f32(values, expected_values)?;
-        } else {
-            validate_strings(values, rows)?;
-        }
-        page_start_row = page_start_row
-            .checked_add(rows)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        page_count = page_count
-            .checked_add(1)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        cursor = physical.end;
-    }
-    if cursor != end || page_start_row != group_rows {
-        return Err(parquet_failure(ParquetFailure::InvalidPage));
-    }
-    Ok(page_count)
+    let dimension = usize::try_from(dimension).map_err(|_| ColumnarError::SizeOverflow)?;
+    validate_page_sequence(
+        chunk,
+        group_rows,
+        ParquetFailure::InvalidPage,
+        |physical, page_start_row| {
+            let invalid = || parquet_failure(ParquetFailure::InvalidPage);
+            let page = physical
+                .header
+                .data_page_header_v2
+                .as_ref()
+                .ok_or_else(invalid)?;
+            let rows = usize::try_from(page.num_rows).map_err(|_| invalid())?;
+            let values = usize::try_from(page.num_values).map_err(|_| invalid())?;
+            let definition_bytes =
+                usize::try_from(page.definition_levels_byte_length).map_err(|_| invalid())?;
+            let repetition_bytes =
+                usize::try_from(page.repetition_levels_byte_length).map_err(|_| invalid())?;
+            let level_bytes = definition_bytes
+                .checked_add(repetition_bytes)
+                .ok_or(ColumnarError::SizeOverflow)?;
+            let expected_values = if column_index == 1 {
+                rows.checked_mul(dimension)
+                    .ok_or(ColumnarError::SizeOverflow)?
+            } else {
+                rows
+            };
+            let body = physical.body;
+            if rows == 0
+                || rows > group_rows.saturating_sub(page_start_row)
+                || values != expected_values
+                || page.num_nulls != 0
+                || level_bytes > body.len()
+                || (column_index == 1 && (definition_bytes == 0 || repetition_bytes == 0))
+                || (column_index != 1 && level_bytes != 0)
+            {
+                return Err(invalid());
+            }
+            if column_index == 1 {
+                validate_level_stream(
+                    &body[..repetition_bytes],
+                    expected_values,
+                    LevelPattern::FixedListRepetition { dimension },
+                )?;
+                validate_level_stream(
+                    &body[repetition_bytes..level_bytes],
+                    expected_values,
+                    LevelPattern::AllOne,
+                )?;
+            }
+            let values = &body[level_bytes..];
+            if let Some(table) = table {
+                let start = group_start_row
+                    .checked_add(page_start_row)
+                    .ok_or(ColumnarError::SizeOverflow)?;
+                validate_plain_values(values, column_index, start, rows, table)?;
+            } else if column_index == 1 {
+                validate_f32(values, expected_values)?;
+            } else {
+                validate_strings(values, rows)?;
+            }
+            Ok(rows)
+        },
+    )
 }
 
 fn validate_plain_values(
@@ -375,60 +337,15 @@ fn validate_plain_values(
     table: &dyn MultiscaleMatrixTable,
 ) -> Result<(), ColumnarError> {
     let end = start.checked_add(rows).ok_or(ColumnarError::SizeOverflow)?;
+    let row = |index| table.row(start + index).ok();
     match column {
-        0 => validate_plain_strings(
-            bytes,
-            (start..end).map(|index| {
-                table
-                    .row(index)
-                    .map(|row| row.id())
-                    .map_err(|_| parquet_failure(ParquetFailure::InvalidCanonicalRows))
-            }),
-        ),
+        0 => validate_plain_strings(bytes, rows, |index| row(index).map(|row| row.id())),
         1 => validate_plain_f32(bytes, table, start, end),
-        2 => validate_plain_strings(
-            bytes,
-            (start..end).map(|index| {
-                table
-                    .row(index)
-                    .map(|row| row.status().wire_name())
-                    .map_err(|_| parquet_failure(ParquetFailure::InvalidCanonicalRows))
-            }),
-        ),
+        2 => validate_plain_strings(bytes, rows, |index| {
+            row(index).map(|row| row.status().wire_name())
+        }),
         _ => Err(parquet_failure(ParquetFailure::InvalidPage)),
     }
-}
-
-fn validate_plain_strings<'a>(
-    bytes: &[u8],
-    expected: impl Iterator<Item = Result<&'a str, ColumnarError>>,
-) -> Result<(), ColumnarError> {
-    let mut cursor = 0_usize;
-    for value in expected {
-        let value = value?;
-        let length_end = cursor
-            .checked_add(size_of::<u32>())
-            .ok_or(ColumnarError::SizeOverflow)?;
-        let length = usize::try_from(u32::from_le_bytes(
-            bytes
-                .get(cursor..length_end)
-                .ok_or_else(|| parquet_failure(ParquetFailure::InvalidPage))?
-                .try_into()
-                .map_err(|_| parquet_failure(ParquetFailure::InvalidPage))?,
-        ))
-        .map_err(|_| ColumnarError::SizeOverflow)?;
-        let end = length_end
-            .checked_add(length)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        if bytes.get(length_end..end) != Some(value.as_bytes()) {
-            return Err(parquet_failure(ParquetFailure::InvalidCanonicalRows));
-        }
-        cursor = end;
-    }
-    if cursor != bytes.len() {
-        return Err(parquet_failure(ParquetFailure::InvalidPage));
-    }
-    Ok(())
 }
 
 fn validate_plain_f32(

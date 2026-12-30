@@ -1,12 +1,16 @@
 use std::collections::HashSet;
 
+use marklab_core::Enclosure;
+
 use super::{
     inference_design::{
         compile_population_independence, is_group_a, validate_permutation_count,
         validate_two_group_labels,
     },
-    neumaier_sum, CohortInferenceError, EnergyMetric, Fingerprint, InferenceAlternative,
-    InferenceDesign, MmdEstimator, MmdKernel, PatientExchangeabilityBlock, MAXIMUM_PATIENTS,
+    neumaier_sum,
+    numeric::largest_magnitude,
+    CohortInferenceError, EnergyMetric, Fingerprint, InferenceAlternative, InferenceDesign,
+    MmdEstimator, MmdKernel, PatientExchangeabilityBlock, MAXIMUM_PATIENTS,
 };
 
 const ENERGY_NAMESPACE: u64 = 0x656e_6572_6779_5f70;
@@ -84,10 +88,14 @@ impl PairwiseStatistic {
             namespace,
             InferenceAlternative::Greater,
         )?;
-        let matrix = self.matrix(fingerprints)?;
+        let rows = fingerprints
+            .iter()
+            .map(|fingerprint| fingerprint.values.as_slice())
+            .collect::<Vec<_>>();
+        let mut matrix = self.matrix(&rows)?;
         let mut a = Vec::with_capacity(group_a_count);
         let mut b = Vec::with_capacity(n - group_a_count);
-        let mut evaluate = |labels: &[bool]| {
+        let mut evaluate = |matrix: &[f64], labels: &[bool]| {
             a.clear();
             b.clear();
             for (i, &in_a) in labels.iter().enumerate() {
@@ -97,10 +105,25 @@ impl PairwiseStatistic {
                     b.push(i);
                 }
             }
-            self.evaluate(&matrix, &a, &b)
+            self.evaluate(matrix, &a, &b)
         };
-        let observed = evaluate(&labels)?;
-        let p_value = design.label_p_value(&labels, observed, evaluate)?;
+        let observed = evaluate(&matrix, &labels)?;
+        let centered = centered_rows(&rows);
+        let centered = centered.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        let largest =
+            |rows: &[&[f64]]| largest_magnitude(rows.iter().flat_map(|row| row.iter().copied()));
+        let error = self.rounding_error(rows[0].len(), largest(&rows), largest(&centered));
+        let mut compared = observed;
+        if matches!(self, Self::Mmd(MmdKernel::Linear, _)) {
+            // WHY: a common shift leaves the linear statistic unchanged, but a large one would
+            // bury the differences between relabelings in the rounding error of its squares.
+            matrix = self.matrix(&centered)?;
+            compared = evaluate(&matrix, &labels)?;
+        }
+        let p_value =
+            design.label_p_value(&labels, Enclosure::around(compared, error), |labels| {
+                Ok(Enclosure::around(evaluate(&matrix, labels)?, error))
+            })?;
         Ok(Comparison {
             design,
             group_a_count,
@@ -109,13 +132,39 @@ impl PairwiseStatistic {
         })
     }
 
-    fn matrix(self, fingerprints: &[Fingerprint]) -> Result<Vec<f64>, CohortInferenceError> {
-        let n = fingerprints.len();
+    /// Bound on the absolute rounding error of the statistic, shared by every relabeling.
+    /// Features have at most `magnitude`, and lie within `spread` of the middle of their range.
+    fn rounding_error(self, features: usize, magnitude: f64, spread: f64) -> f64 {
+        let features = features as f64;
+        // Reading a decimal loses at most half the gap to the next representable value.
+        let reading = (magnitude.next_up() - magnitude) / 2.0;
+        // Distances are at most twice the spread per feature, and summing their squares loses
+        // at most three units of 2^-53 per feature.
+        let distance_error =
+            features.sqrt() * (2.0 * reading + (2.0 * features + 5.0) * f64::EPSILON * spread);
+        let (entry_error, largest_entry) = match self {
+            Self::Energy(EnergyMetric::Euclidean) => {
+                (distance_error, 2.0 * features.sqrt() * spread)
+            }
+            Self::Mmd(MmdKernel::Linear, _) => (
+                features * spread * (2.0 * reading + 3.0 * f64::EPSILON * spread),
+                features * spread * spread,
+            ),
+            // The kernel falls by at most 0.61 per bandwidth of distance.
+            Self::Mmd(MmdKernel::Rbf { bandwidth }, _) => {
+                (distance_error / bandwidth + 2.0 * f64::EPSILON, 1.0)
+            }
+        };
+        // The between and two within means carry total weight four.
+        4.0 * (entry_error + 4.0 * f64::EPSILON * largest_entry)
+    }
+
+    fn matrix(self, rows: &[&[f64]]) -> Result<Vec<f64>, CohortInferenceError> {
+        let n = rows.len();
         let mut matrix = vec![0.0; n * n];
         for left in 0..n {
             for right in left..n {
-                let a = &fingerprints[left].values;
-                let b = &fingerprints[right].values;
+                let (a, b) = (rows[left], rows[right]);
                 let value = match self {
                     Self::Energy(EnergyMetric::Euclidean) => squared_euclidean(a, b).sqrt(),
                     Self::Mmd(MmdKernel::Linear, _) => {
@@ -180,6 +229,26 @@ impl PairwiseStatistic {
         }
         Ok(marklab_numerics::canonical_zero(value))
     }
+}
+
+/// Rows with the middle of each feature's range moved to zero.
+fn centered_rows(rows: &[&[f64]]) -> Vec<Vec<f64>> {
+    let centers = (0..rows[0].len())
+        .map(|feature| {
+            let values = rows.iter().map(|row| row[feature]);
+            let minimum = values.clone().fold(f64::INFINITY, f64::min);
+            let maximum = values.fold(f64::NEG_INFINITY, f64::max);
+            minimum / 2.0 + maximum / 2.0
+        })
+        .collect::<Vec<_>>();
+    rows.iter()
+        .map(|row| {
+            row.iter()
+                .zip(&centers)
+                .map(|(value, center)| value - center)
+                .collect()
+        })
+        .collect()
 }
 
 fn fingerprint_labels(
@@ -293,14 +362,18 @@ mod tests {
             values: vec![x],
         })
         .collect::<Vec<_>>();
+        let rows = fingerprints
+            .iter()
+            .map(|fingerprint| fingerprint.values.as_slice())
+            .collect::<Vec<_>>();
         let rbf = PairwiseStatistic::Mmd(MmdKernel::Rbf { bandwidth: 2.0 }, MmdEstimator::Unbiased);
-        let matrix = rbf.matrix(&fingerprints).expect("kernel");
+        let matrix = rbf.matrix(&rows).expect("kernel");
         for index in 0..fingerprints.len() {
             assert_eq!(matrix[index * fingerprints.len() + index], 1.0);
         }
         assert_eq!(matrix[2], 0.0);
         assert!(matches!(
-            PairwiseStatistic::Energy(EnergyMetric::Euclidean).matrix(&fingerprints),
+            PairwiseStatistic::Energy(EnergyMetric::Euclidean).matrix(&rows),
             Err(CohortInferenceError::NumericalFailure(_))
         ));
     }

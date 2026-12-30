@@ -8,7 +8,7 @@ use super::cli_schema::{CohortMaxTLimits, CohortMaxTProjectArgs};
 use super::{
     cohort_fingerprints::count_blocks,
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    result_check::{invalid, positive_unit_interval},
+    result_check::{invalid, is_permutation_p_value},
     CliError,
 };
 use crate::cli_error::{memory_budget, require_identifier};
@@ -398,8 +398,7 @@ impl CohortMaxT {
             if endpoint.endpoint != *expected_name
                 || !endpoint.effect_group_a_minus_group_b.is_finite()
                 || !endpoint.studentized_statistic.is_finite()
-                || !positive_unit_interval(endpoint.adjusted_p_value)
-                || !on_permutation_lattice(endpoint.adjusted_p_value, self.analysis.permutations)
+                || !is_permutation_p_value(endpoint.adjusted_p_value, self.analysis.permutations)
             {
                 return Err(invalid("decoded cohort Max-T endpoint differs"));
             }
@@ -432,9 +431,4 @@ impl CohortMaxT {
             self.requirements.blocked,
         ))
     }
-}
-
-fn on_permutation_lattice(value: f64, permutations: usize) -> bool {
-    let scaled = value * (permutations + 1) as f64;
-    scaled.is_finite() && scaled >= 1.0 - 1e-9 && (scaled - scaled.round()).abs() <= 1e-9
 }

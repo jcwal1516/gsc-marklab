@@ -229,7 +229,7 @@ pub(super) fn read_raster(
         .is_some_and(|extension| extension.eq_ignore_ascii_case("png"));
     if !png {
         return Err(invalid(format!(
-            "{} is not a PNG; TIFF and slide rasters need the wsi-rs update",
+            "{} is not a PNG; TIFF and slide rasters are not supported",
             path.display()
         )));
     }

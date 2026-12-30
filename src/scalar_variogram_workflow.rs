@@ -1,20 +1,19 @@
 use crate::result_vocabulary::{EdgeCorrection, VariogramInferenceStatus, VariogramMultiplicity};
 use crate::workflow_codec::{invalid, invalid_owned};
 use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
-use std::{borrow::Cow, collections::BTreeSet, io, str::FromStr};
+use std::{borrow::Cow, collections::BTreeSet, io};
 
-use marklab_data::{CoordinateFrameId, MeasurementStatus};
 use marklab_project::{ArtifactRef, ContentDigest, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::{Deserialize, Serialize};
 
-use crate::measurement_status_wire::{name as status_name, parse as parse_measurement_status};
 use crate::{
     autocorrelation::{
         ScalarVariogramBin, ScalarVariogramConditioning, ScalarVariogramEnvelopeRow,
         ScalarVariogramInferenceDesign, ScalarVariogramInferenceLimits,
         ScalarVariogramInferenceResult, ScalarVariogramResult, ScalarVariogramRow,
     },
+    mark_curve_wire::{mirror, stored_names, Stored},
     marked_workflow::pattern_artifact,
     scalar_mark::COMPARTMENT_MARK_ID,
     scalar_mark::{DeclaredScalarPatternInput, ScalarMarkId},
@@ -298,7 +297,7 @@ fn configuration_bytes(
     let mut fields = vec![
         b"marklab-scalar-variogram-inference-config-v1".to_vec(),
         mark_id.as_str().as_bytes().to_vec(),
-        conditioning_name(design.conditioning()).as_bytes().to_vec(),
+        design.conditioning().store().into_bytes(),
         design.permutations().to_be_bytes().to_vec(),
         design.seed().to_be_bytes().to_vec(),
         design.alpha().to_bits().to_be_bytes().to_vec(),
@@ -326,7 +325,7 @@ fn execution_policy(
 ) -> Vec<u8> {
     format!(
         "fixed-observed-locations;whole-value-random-labeling;conditioning={};permutations={};seed={};erl-two-sided;max-points={};max-pairs={};max-permutation-pairs={};max-retained-bytes={}",
-        conditioning_name(design.conditioning()),
+        design.conditioning().store(),
         design.permutations(),
         design.seed(),
         limits.observed().maximum_points,
@@ -352,22 +351,27 @@ fn retained_bytes(points: usize, bins: usize, permutations: usize) -> Option<usi
     curves.checked_add(rows)?.checked_add(point_work)
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ScalarVariogramRowWire {
-    lower_um: f64,
-    upper_um: f64,
-    upper_inclusive: bool,
-    pair_count: u64,
-    semivariance: Option<f64>,
+stored_names!(ScalarVariogramConditioning else "invalid scalar variogram conditioning" {
+    None => "none",
+    HistologicCompartment => "histologic_compartment",
+});
+
+mirror! {
+    ScalarVariogramRowWire {
+        lower_um: f64,
+        upper_um: f64,
+        upper_inclusive: bool,
+        pair_count: usize,
+        semivariance: Option<f64>,
+    } for ScalarVariogramRow
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ScalarVariogramEnvelopeWire {
-    observed: ScalarVariogramRowWire,
-    lower_global_envelope: Option<f64>,
-    upper_global_envelope: Option<f64>,
+mirror! {
+    ScalarVariogramEnvelopeWire {
+        observed: ScalarVariogramRow,
+        lower_global_envelope: Option<f64>,
+        upper_global_envelope: Option<f64>,
+    } for ScalarVariogramEnvelopeRow
 }
 
 #[derive(Deserialize, Serialize)]
@@ -379,8 +383,8 @@ struct ScalarVariogramWire {
     coordinate_frame_id: String,
     declared_input_digest: String,
     pair_plan_digest: String,
-    point_count: u64,
-    pair_visits: u64,
+    point_count: usize,
+    pair_visits: usize,
     observed_curve: Vec<ScalarVariogramRowWire>,
     edge_correction: EdgeCorrection,
     inference_status: VariogramInferenceStatus,
@@ -389,86 +393,41 @@ struct ScalarVariogramWire {
     observed_erl_depth: f64,
     critical_erl_depth: f64,
     alpha: f64,
-    eligible_bin_count: u64,
-    stratum_count: u64,
+    eligible_bin_count: usize,
+    stratum_count: usize,
     conditioning_mark_id: Option<String>,
     conditioning_measurement_status: Option<String>,
     conditioning: String,
-    permutations_requested: u64,
+    permutations_requested: usize,
     seed: u64,
     multiplicity_policy: VariogramMultiplicity,
-}
-
-impl From<&ScalarVariogramRow> for ScalarVariogramRowWire {
-    fn from(value: &ScalarVariogramRow) -> Self {
-        Self {
-            lower_um: value.lower_um,
-            upper_um: value.upper_um,
-            upper_inclusive: value.upper_inclusive,
-            pair_count: value.pair_count as u64,
-            semivariance: value.semivariance,
-        }
-    }
-}
-
-impl TryFrom<ScalarVariogramRowWire> for ScalarVariogramRow {
-    type Error = io::Error;
-
-    fn try_from(value: ScalarVariogramRowWire) -> Result<Self, Self::Error> {
-        Ok(Self {
-            lower_um: value.lower_um,
-            upper_um: value.upper_um,
-            upper_inclusive: value.upper_inclusive,
-            pair_count: to_usize(value.pair_count)?,
-            semivariance: value.semivariance,
-        })
-    }
 }
 
 impl From<&ScalarVariogramInferenceResult> for ScalarVariogramWire {
     fn from(value: &ScalarVariogramInferenceResult) -> Self {
         Self {
             format: "marklab.scalar-semivariogram-inference/1".into(),
-            mark_id: value.observed.mark_id.as_str().into(),
-            measurement_status: status_name(value.observed.measurement_status).into(),
-            coordinate_frame_id: value.observed.coordinate_frame_id.as_str().into(),
-            declared_input_digest: value.observed.declared_input_digest.to_string(),
-            pair_plan_digest: value.observed.pair_plan_digest.to_string(),
-            point_count: value.observed.point_count as u64,
-            pair_visits: value.observed.pair_visits as u64,
-            observed_curve: value
-                .observed
-                .curve
-                .iter()
-                .map(ScalarVariogramRowWire::from)
-                .collect(),
+            mark_id: value.observed.mark_id.store(),
+            measurement_status: value.observed.measurement_status.store(),
+            coordinate_frame_id: value.observed.coordinate_frame_id.store(),
+            declared_input_digest: value.observed.declared_input_digest.store(),
+            pair_plan_digest: value.observed.pair_plan_digest.store(),
+            point_count: value.observed.point_count,
+            pair_visits: value.observed.pair_visits,
+            observed_curve: value.observed.curve.store(),
             edge_correction: value.observed.edge_correction,
             inference_status: value.observed.inference_status,
-            curve: value
-                .curve
-                .iter()
-                .map(|row| ScalarVariogramEnvelopeWire {
-                    observed: ScalarVariogramRowWire::from(&row.observed),
-                    lower_global_envelope: row.lower_global_envelope,
-                    upper_global_envelope: row.upper_global_envelope,
-                })
-                .collect(),
+            curve: value.curve.store(),
             p_global: value.p_global,
             observed_erl_depth: value.observed_erl_depth,
             critical_erl_depth: value.critical_erl_depth,
             alpha: value.alpha,
-            eligible_bin_count: value.eligible_bin_count as u64,
-            stratum_count: value.stratum_count as u64,
-            conditioning_mark_id: value
-                .conditioning_mark_id
-                .as_ref()
-                .map(|id| id.as_str().into()),
-            conditioning_measurement_status: value
-                .conditioning_measurement_status
-                .map(status_name)
-                .map(str::to_owned),
-            conditioning: conditioning_name(value.conditioning).into(),
-            permutations_requested: value.permutations_requested as u64,
+            eligible_bin_count: value.eligible_bin_count,
+            stratum_count: value.stratum_count,
+            conditioning_mark_id: value.conditioning_mark_id.store(),
+            conditioning_measurement_status: value.conditioning_measurement_status.store(),
+            conditioning: value.conditioning.store(),
+            permutations_requested: value.permutations_requested,
             seed: value.seed,
             multiplicity_policy: value.multiplicity_policy,
         }
@@ -489,84 +448,32 @@ impl TryFrom<ScalarVariogramWire> for ScalarVariogramInferenceResult {
                 "unsupported scalar variogram result format or policy",
             ));
         }
-        let observed = ScalarVariogramResult {
-            mark_id: ScalarMarkId::new(value.mark_id)
-                .map_err(|_| invalid("invalid scalar variogram mark ID"))?,
-            measurement_status: parse_status(&value.measurement_status)?,
-            coordinate_frame_id: CoordinateFrameId::new(value.coordinate_frame_id)
-                .map_err(|_| invalid("invalid scalar variogram coordinate frame ID"))?,
-            declared_input_digest: ContentDigest::from_str(&value.declared_input_digest)
-                .map_err(|_| invalid("invalid scalar variogram input digest"))?,
-            pair_plan_digest: ContentDigest::from_str(&value.pair_plan_digest)
-                .map_err(|_| invalid("invalid scalar variogram pair-plan digest"))?,
-            point_count: to_usize(value.point_count)?,
-            pair_visits: to_usize(value.pair_visits)?,
-            curve: value
-                .observed_curve
-                .into_iter()
-                .map(ScalarVariogramRow::try_from)
-                .collect::<io::Result<_>>()?,
-            edge_correction: EdgeCorrection::NoneFixedObservedLocations,
-            inference_status: VariogramInferenceStatus::ObservedOnlyNoNull,
-        };
-        let curve = value
-            .curve
-            .into_iter()
-            .map(|row| {
-                Ok(ScalarVariogramEnvelopeRow {
-                    observed: row.observed.try_into()?,
-                    lower_global_envelope: row.lower_global_envelope,
-                    upper_global_envelope: row.upper_global_envelope,
-                })
-            })
-            .collect::<io::Result<_>>()?;
         Ok(ScalarVariogramInferenceResult {
-            observed,
-            curve,
+            observed: ScalarVariogramResult {
+                mark_id: Stored::load(value.mark_id)?,
+                measurement_status: Stored::load(value.measurement_status)?,
+                coordinate_frame_id: Stored::load(value.coordinate_frame_id)?,
+                declared_input_digest: Stored::load(value.declared_input_digest)?,
+                pair_plan_digest: Stored::load(value.pair_plan_digest)?,
+                point_count: value.point_count,
+                pair_visits: value.pair_visits,
+                curve: Stored::load(value.observed_curve)?,
+                edge_correction: value.edge_correction,
+                inference_status: value.inference_status,
+            },
+            curve: Stored::load(value.curve)?,
             p_global: value.p_global,
             observed_erl_depth: value.observed_erl_depth,
             critical_erl_depth: value.critical_erl_depth,
             alpha: value.alpha,
-            eligible_bin_count: to_usize(value.eligible_bin_count)?,
-            stratum_count: to_usize(value.stratum_count)?,
-            conditioning_mark_id: value
-                .conditioning_mark_id
-                .map(ScalarMarkId::new)
-                .transpose()
-                .map_err(|_| invalid("invalid scalar variogram conditioning mark ID"))?,
-            conditioning_measurement_status: value
-                .conditioning_measurement_status
-                .as_deref()
-                .map(parse_status)
-                .transpose()?,
-            conditioning: parse_conditioning(&value.conditioning)?,
-            permutations_requested: to_usize(value.permutations_requested)?,
+            eligible_bin_count: value.eligible_bin_count,
+            stratum_count: value.stratum_count,
+            conditioning_mark_id: Stored::load(value.conditioning_mark_id)?,
+            conditioning_measurement_status: Stored::load(value.conditioning_measurement_status)?,
+            conditioning: Stored::load(value.conditioning)?,
+            permutations_requested: value.permutations_requested,
             seed: value.seed,
-            multiplicity_policy: VariogramMultiplicity::TwoSidedExtremeRankLengthGlobalEnvelope,
+            multiplicity_policy: value.multiplicity_policy,
         })
     }
-}
-
-fn parse_status(value: &str) -> io::Result<MeasurementStatus> {
-    parse_measurement_status(value)
-        .ok_or_else(|| invalid("invalid scalar variogram measurement status"))
-}
-
-fn conditioning_name(conditioning: ScalarVariogramConditioning) -> &'static str {
-    match conditioning {
-        ScalarVariogramConditioning::None => "none",
-        ScalarVariogramConditioning::HistologicCompartment => "histologic_compartment",
-    }
-}
-
-fn parse_conditioning(value: &str) -> io::Result<ScalarVariogramConditioning> {
-    match value {
-        "none" => Ok(ScalarVariogramConditioning::None),
-        "histologic_compartment" => Ok(ScalarVariogramConditioning::HistologicCompartment),
-        _ => Err(invalid("invalid scalar variogram conditioning")),
-    }
-}
-
-fn to_usize(value: u64) -> io::Result<usize> {
-    usize::try_from(value).map_err(|_| invalid("scalar variogram count exceeds usize"))
 }

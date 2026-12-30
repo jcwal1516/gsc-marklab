@@ -27,8 +27,8 @@ use super::{
     memory::decode_peak,
     multiscale::{self, cell_patch, matrix, patch_region, profile::SpatialParquetProfile},
     physical::{
-        decode_metadata, read_bytes_at, read_footer, validate_row_group_tree, visit_row_groups,
-        RawFooter,
+        decode_metadata, parquet_failure, read_bytes_at, read_footer, validate_row_group_tree,
+        visit_row_groups, RawFooter,
     },
     preflight::footer_compact_limits_with_metadata,
     profile::{MAXIMUM_APPLICATION_METADATA_BYTES, MAXIMUM_ROWS, ROW_GROUP_ROWS},
@@ -157,85 +157,49 @@ impl ReadProfile<'_> {
 
     fn pages(
         self,
-        bytes: &[u8],
-        start: usize,
-        end: usize,
+        chunk: &[u8],
         column: usize,
         group_start: usize,
         rows: usize,
     ) -> Result<usize, ColumnarError> {
+        fn plain<R: LogicalRow>(
+            chunk: &[u8],
+            column: usize,
+            group_start: usize,
+            rows: usize,
+        ) -> Result<usize, ColumnarError> {
+            columns::validate_pages::<R>(
+                chunk,
+                column,
+                group_start,
+                rows,
+                None,
+                columns::no_presence,
+            )
+        }
         match self {
             Self::RowLink(statuses) => row_link::preflight::pages::validate_pages_profile(
-                bytes,
-                start,
-                start,
-                end,
+                chunk,
                 column,
                 group_start,
                 rows,
                 None,
                 Some(statuses),
             ),
-            Self::Footprint => columns::validate_pages::<PatchFootprint>(
-                bytes,
-                start,
-                start,
-                end,
-                column,
-                group_start,
-                rows,
-                None,
-                columns::no_presence,
-            ),
-            Self::Overlap => columns::validate_pages::<PatchOverlapEdge>(
-                bytes,
-                start,
-                start,
-                end,
-                column,
-                group_start,
-                rows,
-                None,
-                columns::no_presence,
-            ),
-            Self::Assignment => columns::validate_pages::<CellPatchAssignment>(
-                bytes,
-                start,
-                start,
-                end,
-                column,
-                group_start,
-                rows,
-                None,
-                columns::no_presence,
-            ),
+            Self::Footprint => plain::<PatchFootprint>(chunk, column, group_start, rows),
+            Self::Overlap => plain::<PatchOverlapEdge>(chunk, column, group_start, rows),
+            Self::Assignment => plain::<CellPatchAssignment>(chunk, column, group_start, rows),
             Self::Edge(mode) => columns::validate_pages::<CellPatchEdge>(
-                bytes,
-                start,
-                start,
-                end,
+                chunk,
                 column,
                 group_start,
                 rows,
                 None,
                 |_| Some(mode == CellPatchAssignmentMode::DeclaredWeightedInterpolation),
             ),
-            Self::PatchRegion => columns::validate_pages::<PatchRegionDeclaration>(
-                bytes,
-                start,
-                start,
-                end,
-                column,
-                group_start,
-                rows,
-                None,
-                columns::no_presence,
-            ),
+            Self::PatchRegion => plain::<PatchRegionDeclaration>(chunk, column, group_start, rows),
             Self::Matrix(_, dimension) => matrix::preflight::validate_pages_profile(
-                bytes,
-                start,
-                start,
-                end,
+                chunk,
                 column,
                 group_start,
                 rows,
@@ -305,24 +269,24 @@ pub(super) fn prepare<R: Read + Seek + ?Sized>(
         || usize::try_from(raw.num_rows).ok() != Some(rows)
         || raw.row_groups.len() != groups
     {
-        return Err(failure(ParquetFailure::InvalidRowCount));
+        return Err(parquet_failure(ParquetFailure::InvalidRowCount));
     }
     profile.validate_schema(&raw.schema)?;
     let entries = raw
         .key_value_metadata
         .as_ref()
-        .ok_or_else(|| failure(ParquetFailure::InvalidMetadata))?;
+        .ok_or_else(|| parquet_failure(ParquetFailure::InvalidMetadata))?;
     if entries.len() != profile.keys().len() {
-        return Err(failure(ParquetFailure::InvalidMetadata));
+        return Err(parquet_failure(ParquetFailure::InvalidMetadata));
     }
     let mut metadata_bytes = 0_usize;
     for (entry, key) in entries.iter().zip(profile.keys()) {
         let value = entry
             .value
             .as_deref()
-            .ok_or_else(|| failure(ParquetFailure::InvalidMetadata))?;
+            .ok_or_else(|| parquet_failure(ParquetFailure::InvalidMetadata))?;
         if entry.key != *key || value.is_empty() {
-            return Err(failure(ParquetFailure::InvalidMetadata));
+            return Err(parquet_failure(ParquetFailure::InvalidMetadata));
         }
         metadata_bytes = metadata_bytes
             .checked_add(entry.key.len())
@@ -330,7 +294,7 @@ pub(super) fn prepare<R: Read + Seek + ?Sized>(
             .ok_or(ColumnarError::SizeOverflow)?;
     }
     if metadata_bytes > MAXIMUM_APPLICATION_METADATA_BYTES {
-        return Err(failure(ParquetFailure::InvalidMetadata));
+        return Err(parquet_failure(ParquetFailure::InvalidMetadata));
     }
     let mut decoded = 0_usize;
     validate_row_group_tree::<6, _, _>(
@@ -345,7 +309,7 @@ pub(super) fn prepare<R: Read + Seek + ?Sized>(
                 || metadata.path_in_schema.iter().map(String::as_str).ne(path)
                 || usize::try_from(metadata.num_values).ok() != Some(profile.values(column, rows)?)
             {
-                return Err(failure(ParquetFailure::InvalidRowGroup));
+                return Err(parquet_failure(ParquetFailure::InvalidRowGroup));
             }
             Ok(())
         },
@@ -372,7 +336,7 @@ pub(super) fn prepare<R: Read + Seek + ?Sized>(
                 budgets,
             )?;
             let chunk = read_bytes_at(reader, start as u64, length)?;
-            profile.pages(&chunk, start, end, column, group_start, rows)
+            profile.pages(&chunk, column, group_start, rows)
         },
     )?;
     let metadata = decode_metadata(raw)?;
@@ -393,18 +357,18 @@ pub(super) fn match_metadata(
 ) -> Result<(), ColumnarError> {
     let actual = metadata
         .key_value_metadata()
-        .ok_or_else(|| failure(ParquetFailure::InvalidMetadata))?;
+        .ok_or_else(|| parquet_failure(ParquetFailure::InvalidMetadata))?;
     let mut expected = expected.into_iter();
     for entry in actual {
         let (key, value) = expected
             .next()
-            .ok_or_else(|| failure(ParquetFailure::InvalidMetadata))?;
+            .ok_or_else(|| parquet_failure(ParquetFailure::InvalidMetadata))?;
         if entry.key != key || entry.value.as_deref() != Some(value.as_str()) {
-            return Err(failure(ParquetFailure::InvalidMetadata));
+            return Err(parquet_failure(ParquetFailure::InvalidMetadata));
         }
     }
     if expected.next().is_some() {
-        return Err(failure(ParquetFailure::InvalidMetadata));
+        return Err(parquet_failure(ParquetFailure::InvalidMetadata));
     }
     Ok(())
 }
@@ -424,7 +388,7 @@ pub(super) fn visit_groups<R: Read + Seek + ?Sized>(
     enforce_retained_budget(required.max(retained_preflight), budgets)?;
     let global = visit_row_groups(source, metadata, schema, budgets, visit)?;
     if global != rows {
-        return Err(failure(ParquetFailure::InvalidRowCount));
+        return Err(parquet_failure(ParquetFailure::InvalidRowCount));
     }
     Ok(())
 }
@@ -452,7 +416,7 @@ fn collect_rows<R: Read + Seek + ?Sized, T>(
         |batch, index| collect(batch, index, &mut values),
     )?;
     if values.len() != rows {
-        return Err(failure(ParquetFailure::InvalidRowCount));
+        return Err(parquet_failure(ParquetFailure::InvalidRowCount));
     }
     Ok((prepared, values))
 }
@@ -464,8 +428,4 @@ fn collection_budget(
 ) -> Result<(), ColumnarError> {
     let required = decode_peak(&prepared.metadata, schema, prepared.collection_bytes)?;
     enforce_retained_budget(required.max(prepared.retained_preflight_bytes), budgets)
-}
-
-pub(super) fn failure(reason: ParquetFailure) -> ColumnarError {
-    ColumnarError::Parquet { reason }
 }

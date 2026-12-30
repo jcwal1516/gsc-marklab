@@ -9,6 +9,7 @@ use crate::{
     soft_neighborhood_composition::{
         composition_rows, CompositionRows, SoftNeighborhoodCompositionError,
     },
+    spatial_config::valid_radius,
     ObservationWindow2D,
 };
 
@@ -48,9 +49,7 @@ impl SoftMultiscaleNeighborhoodConfig {
     ) -> Result<Self, SoftMultiscaleNeighborhoodError> {
         if radii_um.is_empty()
             || radii_um.len() > limits.maximum_radii
-            || radii_um.iter().any(|radius| {
-                !radius.is_finite() || *radius <= 0.0 || !(radius * radius).is_finite()
-            })
+            || !radii_um.iter().copied().all(valid_radius)
             || radii_um.windows(2).any(|pair| pair[0] >= pair[1])
         {
             return Err(SoftMultiscaleNeighborhoodError::InvalidConfig);
@@ -240,21 +239,7 @@ pub fn soft_multiscale_neighborhood_composition(
     }
     let adjacent_scale_total_variation_distance = scales
         .windows(2)
-        .map(|pair| {
-            match (
-                pair[0].mean_neighbor_class_mass.as_deref(),
-                pair[1].mean_neighbor_class_mass.as_deref(),
-            ) {
-                (Some(left), Some(right)) => Some(
-                    0.5 * left
-                        .iter()
-                        .zip(right)
-                        .map(|(left, right)| (left - right).abs())
-                        .sum::<f64>(),
-                ),
-                _ => None,
-            }
-        })
+        .map(|pair| total_variation_distance(&pair[0], &pair[1]))
         .collect();
     Ok(SoftMultiscaleNeighborhoodResult {
         case_id: input.pattern().meta.case_id.clone(),
@@ -271,6 +256,22 @@ pub fn soft_multiscale_neighborhood_composition(
         estimated_storage_bytes,
         limits: config.limits,
     })
+}
+
+/// `None` when either scale has no neighbor incidences.
+pub(crate) fn total_variation_distance(
+    left: &SoftMultiscaleNeighborhoodScale,
+    right: &SoftMultiscaleNeighborhoodScale,
+) -> Option<f64> {
+    let left = left.mean_neighbor_class_mass.as_ref()?;
+    let right = right.mean_neighbor_class_mass.as_ref()?;
+    Some(
+        0.5 * left
+            .iter()
+            .zip(right)
+            .map(|(left, right)| (left - right).abs())
+            .sum::<f64>(),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

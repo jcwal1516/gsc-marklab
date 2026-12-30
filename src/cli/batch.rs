@@ -123,15 +123,5 @@ fn batch_thread_count(config: &Path, threads: Option<usize>) -> Result<usize> {
     if let Some(threads) = threads {
         config.performance.threads = ThreadSetting::Count(threads);
     }
-    if config.performance.strict_repro {
-        return Ok(1);
-    }
-
-    let thread_count = match config.performance.threads {
-        ThreadSetting::Auto => std::thread::available_parallelism()
-            .map(|count| count.get())
-            .unwrap_or(1),
-        ThreadSetting::Count(count) => count.max(1),
-    };
-    Ok(thread_count)
+    Ok(config.performance.thread_count())
 }

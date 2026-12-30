@@ -8,21 +8,31 @@ pub struct PhaseSum {
     pub im: f64,
 }
 
+/// Whether work over every cell, such as computing its phases, costs less than `repeats`
+/// evaluations of the selected cells' phases.
+pub(crate) fn benefits_from_phase_cache(
+    selected_count: usize,
+    point_count: usize,
+    repeats: usize,
+) -> bool {
+    selected_count.saturating_mul(repeats) > point_count.saturating_mul(2)
+}
+
 /// Mode-major phases shared by all permutations of one bounded mode chunk.
-pub(super) struct PhaseCache {
+pub(crate) struct PhaseCache {
     point_count: usize,
     phases: Vec<PhaseSum>,
 }
 
 impl PhaseCache {
-    pub(super) fn new(point_count: usize, mode_capacity: usize) -> Self {
+    pub(crate) fn new(point_count: usize, mode_capacity: usize) -> Self {
         Self {
             point_count,
             phases: Vec::with_capacity(point_count * mode_capacity),
         }
     }
 
-    pub(super) fn prepare(&mut self, pattern: &Pattern, modes: &[KMode]) -> Option<()> {
+    pub(crate) fn prepare(&mut self, pattern: &Pattern, modes: &[KMode]) -> Option<()> {
         if pattern.is_empty()
             || pattern.len() != self.point_count
             || modes
@@ -45,7 +55,7 @@ impl PhaseCache {
         Some(())
     }
 
-    pub(super) fn total_phase_sums_into(&self, totals: &mut Vec<PhaseSum>) {
+    pub(crate) fn total_phase_sums_into(&self, totals: &mut Vec<PhaseSum>) {
         totals.clear();
         totals.extend(self.phases.chunks_exact(self.point_count).map(|phases| {
             let mut total = PhaseSum { re: 0.0, im: 0.0 };
@@ -57,7 +67,7 @@ impl PhaseCache {
         }));
     }
 
-    pub(super) fn binary_powers_into(
+    pub(crate) fn binary_powers_into(
         &self,
         selected_indices: &[usize],
         context: BinaryMarkContext,
@@ -138,7 +148,7 @@ impl BinaryMarkContext {
         self.use_unmarked_subset
     }
 
-    pub(super) fn selected_count(self) -> usize {
+    pub(crate) fn selected_count(self) -> usize {
         self.selected_count
     }
 }
@@ -146,6 +156,27 @@ impl BinaryMarkContext {
 #[cfg(test)]
 pub fn centered_structure_factor(pattern: &Pattern, kx: f64, ky: f64) -> Option<f64> {
     centered_structure_factor_with_prevalence(pattern, pattern.p_hat(), kx, ky)
+}
+
+/// Bound on the error in the root of any mode's power for marks of at most `largest_mark`.
+///
+/// Every phase carries the error of its angle, and both sums over cells round each partial sum.
+/// `mark_error` bounds the error of a centered mark.
+pub(crate) fn amplitude_error(
+    pattern: &Pattern,
+    modes: &[KMode],
+    largest_mark: f64,
+    mark_error: f64,
+) -> f64 {
+    let largest =
+        |values: &mut dyn Iterator<Item = f64>| values.map(f64::abs).fold(0.0_f64, f64::max);
+    let angle = largest(&mut modes.iter().map(|mode| mode.kx))
+        * largest(&mut pattern.x_um.iter().copied())
+        + largest(&mut modes.iter().map(|mode| mode.ky))
+            * largest(&mut pattern.y_um.iter().copied());
+    let cells = pattern.len() as f64;
+    let phase_error = f64::EPSILON * (4.0 * angle + 2.0 + cells);
+    cells.sqrt() * (phase_error * largest_mark + mark_error)
 }
 
 pub(crate) fn centered_structure_factor_with_prevalence(

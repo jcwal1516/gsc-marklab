@@ -2,6 +2,7 @@ use marklab_project::ContentDigest;
 
 use crate::{
     classical::SpatialGeometryPlan2D,
+    common::digest::DigestFields,
     marks::{
         CategoricalPairError, CategoricalPairLimits, ContinuousMarkCorrelationError,
         ContinuousMarkCorrelationLimits, DeclaredScalarPatternInput, MarkWeightedKError,
@@ -343,20 +344,54 @@ fn pair_plan_digest(
     pairs: &[DirectedPair],
 ) -> ContentDigest {
     // Keep the original domain string so existing categorical durable outputs remain compatible.
-    let mut fields = vec![
-        b"marklab-categorical-directed-pair-plan-v1".to_vec(),
-        geometry_digest.as_bytes().to_vec(),
-        maximum_radius.to_bits().to_be_bytes().to_vec(),
-        (pairs.len() as u128).to_be_bytes().to_vec(),
-    ];
-    for pair in pairs {
-        fields.push((pair.source as u128).to_be_bytes().to_vec());
-        fields.push((pair.target as u128).to_be_bytes().to_vec());
-        fields.push(pair.distance_um.to_bits().to_be_bytes().to_vec());
-    }
-    ContentDigest::from_framed(fields.iter().map(Vec::as_slice))
+    let fields = DigestFields::new(b"marklab-categorical-directed-pair-plan-v1")
+        .bytes(geometry_digest.as_bytes())
+        .float(maximum_radius)
+        .count(pairs.len());
+    pairs
+        .iter()
+        .fold(fields, |fields, pair| {
+            fields
+                .count(pair.source)
+                .count(pair.target)
+                .float(pair.distance_um)
+        })
+        .finish()
 }
 
 fn dependency(error: impl std::fmt::Display) -> MarkPairPlanError {
     MarkPairPlanError::Dependency(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pair_plan_digest_frames_every_pair_field() {
+        let geometry = ContentDigest::from_bytes(b"geometry");
+        let pairs =
+            [(0, 1, 1.5), (1, 0, 1.5), (300, 2, 0.25)].map(|(source, target, distance_um)| {
+                DirectedPair {
+                    source,
+                    target,
+                    distance_um,
+                }
+            });
+        let mut buffered = vec![
+            b"marklab-categorical-directed-pair-plan-v1".to_vec(),
+            geometry.as_bytes().to_vec(),
+            4.0_f64.to_bits().to_be_bytes().to_vec(),
+            3_u128.to_be_bytes().to_vec(),
+        ];
+        for pair in &pairs {
+            buffered.push((pair.source as u128).to_be_bytes().to_vec());
+            buffered.push((pair.target as u128).to_be_bytes().to_vec());
+            buffered.push(pair.distance_um.to_bits().to_be_bytes().to_vec());
+        }
+        assert_eq!(
+            pair_plan_digest(geometry, 4.0, &pairs),
+            ContentDigest::from_framed(buffered.iter().map(Vec::as_slice))
+        );
+    }
 }
