@@ -172,6 +172,16 @@ pub struct PerformanceSection {
     pub save_intermediates: bool,
 }
 
+impl PerformanceSection {
+    pub(crate) fn thread_count(&self) -> usize {
+        match self.threads {
+            _ if self.strict_repro => 1,
+            ThreadSetting::Auto => std::thread::available_parallelism().map_or(1, usize::from),
+            ThreadSetting::Count(count) => count.max(1),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThreadSetting {
     Auto,

@@ -4,7 +4,10 @@ use super::{
     inference_design::{
         design_error, validate_label_pair, validate_permutation_count, validate_permutation_work,
     },
-    numeric::{sample_variance, scaled_mean, zero_spread_statistic, TailCounts},
+    numeric::{
+        largest_magnitude, mean_standard_error, scaled_mean, sign_flip_replicate_statistic,
+        Studentized, TailCounts,
+    },
     CohortInferenceError, InferenceDesign, PermutationAlternative, MAXIMUM_PATIENTS,
 };
 
@@ -71,7 +74,13 @@ pub fn paired_patient_permutation_test(
             "paired subtraction produced a non-finite difference".into(),
         ));
     }
-    let observed = studentized_mean(&differences)?;
+    let magnitude = largest_magnitude(
+        pairs
+            .iter()
+            .flat_map(|pair| [pair.condition_a.endpoint, pair.condition_b.endpoint]),
+    );
+    let summary = mean_standard_error(&differences)?;
+    let observed = Studentized::new(summary.mean, summary.standard_error, magnitude);
     let inference_design = InferenceDesign::paired_sign_flip(
         pairs.len(),
         spec.permutations,
@@ -90,7 +99,10 @@ pub fn paired_patient_permutation_test(
         for ((target, difference), sign) in signed.iter_mut().zip(&differences).zip(signs.iter()) {
             *target = *difference * f64::from(*sign);
         }
-        tails.record(replicate_statistic(&signed)?, observed.statistic);
+        tails.record(
+            sign_flip_replicate_statistic(&signed, magnitude)?.bounds,
+            observed.bounds,
+        );
     }
     let p_value = tails.p_value(&inference_design);
 
@@ -105,8 +117,8 @@ pub fn paired_patient_permutation_test(
             label: spec.condition_b.clone(),
             mean: scaled_mean(pairs.iter().map(|pair| pair.condition_b.endpoint)).1,
         },
-        effect_condition_b_minus_condition_a: observed.mean,
-        studentized_statistic: observed.statistic,
+        effect_condition_b_minus_condition_a: summary.mean,
+        studentized_statistic: observed.value,
         p_value,
         permutations_requested: spec.permutations,
         seed: spec.seed,
@@ -200,46 +212,6 @@ pub(super) fn pair_by_patient<'a, R: PairMember>(
             ))),
         })
         .collect()
-}
-
-#[derive(Clone, Copy, Debug)]
-struct StudentizedMean {
-    mean: f64,
-    statistic: f64,
-}
-
-fn studentized_mean(values: &[f64]) -> Result<StudentizedMean, CohortInferenceError> {
-    let (mean, standard_error) = mean_and_standard_error(values);
-    studentize(mean, standard_error)
-}
-
-fn replicate_statistic(values: &[f64]) -> Result<f64, CohortInferenceError> {
-    let (mean, standard_error) = mean_and_standard_error(values);
-    if standard_error == 0.0 && mean.is_finite() {
-        return Ok(zero_spread_statistic(mean));
-    }
-    Ok(studentize(mean, standard_error)?.statistic)
-}
-
-fn mean_and_standard_error(values: &[f64]) -> (f64, f64) {
-    let (count, mean) = scaled_mean(values.iter().copied());
-    let variance = sample_variance(values.iter().copied(), mean, count);
-    (mean, (variance / count as f64).sqrt())
-}
-
-fn studentize(mean: f64, standard_error: f64) -> Result<StudentizedMean, CohortInferenceError> {
-    if !standard_error.is_finite() || standard_error == 0.0 {
-        return Err(CohortInferenceError::NumericalFailure(
-            "paired contrast has zero or non-finite standard error".into(),
-        ));
-    }
-    let statistic = mean / standard_error;
-    if !mean.is_finite() || !statistic.is_finite() {
-        return Err(CohortInferenceError::NumericalFailure(
-            "paired contrast produced a non-finite result".into(),
-        ));
-    }
-    Ok(StudentizedMean { mean, statistic })
 }
 
 #[cfg(test)]

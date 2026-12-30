@@ -104,9 +104,9 @@ fn render(
         -xmin,
         -ymin
     );
-    path(&mut svg, &slide.window, "#f5f5f3", "#555555", 1.0 / scale);
+    svg_path(&mut svg, &slide.window, "#f5f5f3", "#555555", 1.0 / scale);
     for profile in &slide.profiles {
-        path(&mut svg, &profile.geometry, "none", "#999999", 1.0 / scale);
+        svg_path(&mut svg, &profile.geometry, "none", "#999999", 1.0 / scale);
     }
     let radius = (300.0 / (slide.local_map.rows.len() as f64).sqrt()).clamp(0.6, 3.0) / scale;
     for (row, color) in slide.local_map.rows.iter().zip(colors) {
@@ -134,7 +134,14 @@ fn render(
     svg
 }
 
-fn path(svg: &mut String, value: &serde_json::Value, fill: &str, stroke: &str, width: f64) {
+/// `value` is an admitted MultiPolygon, bare or inside a Feature or one-feature FeatureCollection.
+pub(crate) fn svg_path(
+    svg: &mut String,
+    value: &serde_json::Value,
+    fill: &str,
+    stroke: &str,
+    width: f64,
+) {
     let geometry = value.get("geometry").unwrap_or(value);
     let geometry = geometry
         .get("features")

@@ -1,4 +1,7 @@
-use crate::{soft_neighborhood_composition::composition_rows, Result};
+use crate::{
+    categorical_neighborhood_mixing::entropy_nats, soft_neighborhood_composition::composition_rows,
+    Result,
+};
 
 use super::{
     charge,
@@ -39,15 +42,10 @@ pub(super) fn analyze(
             if !distance.is_finite() {
                 return Err(invalid("nonfinite distance to observation-window edge"));
             }
-            let effective_diversity = row.mean_neighbor_probabilities.as_ref().map(|values| {
-                (-values
-                    .iter()
-                    .copied()
-                    .filter(|p| *p > 0.0)
-                    .map(|p| p * p.ln())
-                    .sum::<f64>())
-                .exp()
-            });
+            let effective_diversity = row
+                .mean_neighbor_probabilities
+                .as_ref()
+                .map(|values| entropy_nats(values).exp());
             let dominant = row.mean_neighbor_probabilities.as_ref().and_then(|values| {
                 let mut candidates = values
                     .iter()

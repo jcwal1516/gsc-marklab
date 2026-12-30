@@ -6,7 +6,13 @@ use marklab_data::{
 use marklab_project::{ArtifactId, ContentDigest};
 use thrift::protocol::TCompactOutputProtocol;
 
-use crate::CellEmbeddingRowLinkEntry;
+use crate::{
+    columnar::parquet::{
+        format::{CompressionCodec, Encoding, FileMetaData},
+        profile::PARQUET_MAGIC,
+    },
+    CellEmbeddingRowLinkEntry,
+};
 
 use super::super::writer::write_cell_embedding_row_link_parquet;
 use super::*;

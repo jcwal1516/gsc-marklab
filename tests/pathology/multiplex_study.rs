@@ -27,6 +27,30 @@ fn a_panel_study_reduces_slides_to_independent_patients_and_adjusts_the_complete
         .iter()
         .map(|patient| {
             assert_eq!(patient["slide_count"], 2);
+            let own_slides = document["slides"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|slide| slide["patient_id"] == patient["patient_id"])
+                .collect::<Vec<_>>();
+            for (endpoint, (channel, statistic)) in [
+                (0, "moran_i"),
+                (0, "geary_c"),
+                (1, "moran_i"),
+                (1, "geary_c"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let [first, second] = [0, 1].map(|slide| {
+                    own_slides[slide]["channels"][channel][statistic]
+                        .as_f64()
+                        .unwrap()
+                });
+                assert_ne!(first, second);
+                let mean = patient["values"][endpoint].as_f64().unwrap();
+                assert!((mean - (first + second) / 2.0).abs() < 1e-15);
+            }
             PatientEndpointVector {
                 patient_id: patient["patient_id"].as_str().unwrap().into(),
                 group: patient["group"].as_str().unwrap().into(),
@@ -178,14 +202,26 @@ fn shipped_example_recipe_matches_its_grid_oracle() {
 
 #[test]
 fn malformed_and_unbounded_recipes_fail_before_analysis() {
-    for change in [
-        "unknown",
-        "identity",
-        "unit",
-        "selection",
-        "budget",
-        "group",
-        "cross_slide_cell_alias",
+    for (change, reason) in [
+        ("unknown", "unknown field `silent_imputation`"),
+        (
+            "identity",
+            "slide slide-0-0: declared CellIds are not canonical at row 1",
+        ),
+        (
+            "unit",
+            "channel positive: scalar mark unit is incompatible with the column value kind",
+        ),
+        (
+            "selection",
+            "selected channel cell_type is absent or nominal",
+        ),
+        ("budget", "exceeds budget 1"),
+        ("group", "slide slide-0-0 has an undeclared group"),
+        (
+            "cross_slide_cell_alias",
+            "cell identities must be unique across the study",
+        ),
     ] {
         let mut recipe = support::recipe();
         match change {
@@ -200,10 +236,10 @@ fn malformed_and_unbounded_recipes_fail_before_analysis() {
             }
             _ => unreachable!(),
         }
-        assert!(
-            analyze_multiplex_study(&serde_json::to_vec(&recipe).unwrap()).is_err(),
-            "{change}"
-        );
+        let error = analyze_multiplex_study(&serde_json::to_vec(&recipe).unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(reason), "{change}: {error}");
     }
 }
 

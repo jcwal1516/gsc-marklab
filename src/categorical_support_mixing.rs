@@ -6,6 +6,7 @@ use crate::{
     mark_pair_plan::PairPlanLimits,
     marks::{DeclaredScalarPatternInput, ScalarMarkId},
     measurement_status_wire::name as measurement_status_name,
+    spatial_config::valid_radius,
     ObservationWindow2D,
 };
 use marklab_numerics::summation::{neumaier_sum, NeumaierSum};
@@ -42,7 +43,7 @@ impl CategoricalSupportMixingConfig {
         radius_um: f64,
         limits: CategoricalSupportMixingLimits,
     ) -> Result<Self, CategoricalSupportMixingError> {
-        if !radius_um.is_finite() || radius_um <= 0.0 || !(radius_um * radius_um).is_finite() {
+        if !valid_radius(radius_um) {
             return Err(CategoricalSupportMixingError::InvalidConfig);
         }
         Ok(Self { radius_um, limits })

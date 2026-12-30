@@ -33,6 +33,7 @@ mod durable_graph_motif_summary_project;
 mod durable_gudhi_witness_bottleneck_stability_project;
 mod durable_gudhi_witness_project;
 mod durable_gudhi_witness_stability_project;
+mod durable_large_results_project;
 mod durable_local_multivariate_moran_project;
 mod durable_longitudinal_kalman_project;
 mod durable_marked_prepost_project;

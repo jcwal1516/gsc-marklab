@@ -42,7 +42,7 @@ pub(crate) fn read_cell_embedding_row_link_parquet_reader<R: Read + Seek + ?Size
                     .get(index)
                     .ok_or(ColumnarError::ArtifactBindingMismatch)?;
                 if id != expected.as_str() {
-                    return Err(failure(ParquetFailure::InvalidCellOrder));
+                    return Err(parquet_failure(ParquetFailure::InvalidCellOrder));
                 }
                 output.push(
                     CellEmbeddingRowLinkEntry::new(
@@ -93,7 +93,7 @@ pub(crate) fn read_patch_footprint_set_parquet_reader<R: Read + Seek + ?Sized>(
                     .get(index)
                     .ok_or(ColumnarError::ArtifactBindingMismatch)?;
                 if id != expected.as_str() {
-                    return Err(failure(ParquetFailure::InvalidCanonicalRows));
+                    return Err(parquet_failure(ParquetFailure::InvalidCanonicalRows));
                 }
                 output.push(PatchFootprint::new(expected.clone(), origin));
                 Ok(())
@@ -179,7 +179,7 @@ pub(crate) fn read_patch_overlap_graph_parquet_reader<R: Read + Seek + ?Sized>(
                 if left != expected.left_patch_id().as_str()
                     || right != expected.right_patch_id().as_str()
                 {
-                    return Err(failure(ParquetFailure::InvalidCanonicalRows));
+                    return Err(parquet_failure(ParquetFailure::InvalidCanonicalRows));
                 }
                 Ok(())
             })
@@ -213,7 +213,7 @@ pub(crate) fn read_cell_patch_assignment_table_parquet_reader<R: Read + Seek + ?
                         .get(index)
                         .ok_or(ColumnarError::ArtifactBindingMismatch)?;
                     if id != expected.as_str() {
-                        return Err(failure(ParquetFailure::InvalidCanonicalRows));
+                        return Err(parquet_failure(ParquetFailure::InvalidCanonicalRows));
                     }
                     output.push(CellPatchAssignmentReadRow {
                         anchor: CellPatchAnchor::new(expected.clone(), anchor)
@@ -409,7 +409,7 @@ macro_rules! matrix_reader {
                                 .get(index)
                                 .is_none_or(|expected| expected.as_str() != id)
                             {
-                                return Err(failure(ParquetFailure::InvalidCanonicalRows));
+                                return Err(parquet_failure(ParquetFailure::InvalidCanonicalRows));
                             }
                             statuses.push(status);
                             values.extend_from_slice(vector);

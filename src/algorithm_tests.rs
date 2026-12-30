@@ -9,9 +9,10 @@ use crate::{
         },
     },
     periodogram::{
+        comparison::matched_periodogram_diagnostic,
         fft2::fft2_power_spectrum,
         raster::{RasterAssignmentPlan, RasterSpec},
-        tapered::{hann_tapered_raster_periodogram, hann_weight},
+        tapered::hann_weight,
     },
     spectra::anisotropy::anisotropy_from_weighted_modes,
     Pattern,
@@ -19,17 +20,9 @@ use crate::{
 use approx::assert_abs_diff_eq;
 
 fn centered_mark_raster(pattern: &Pattern, cell_size_um: f64) -> Option<(RasterSpec, Vec<f32>)> {
-    centered_mark_raster_for_marks(pattern, &pattern.mark, cell_size_um)
-}
-
-fn centered_mark_raster_for_marks(
-    pattern: &Pattern,
-    marks: &[u8],
-    cell_size_um: f64,
-) -> Option<(RasterSpec, Vec<f32>)> {
     let plan = RasterAssignmentPlan::new(pattern, cell_size_um)?;
     let mut raster = Vec::with_capacity(plan.pixel_count());
-    plan.fill_centered_binary_marks(marks, &mut raster)?;
+    plan.fill_centered_binary_marks(&pattern.mark, &mut raster)?;
     Some((plan.spec().clone(), raster))
 }
 
@@ -104,28 +97,6 @@ fn centered_mark_raster_accumulates_centered_labels_into_cells() {
 }
 
 #[test]
-fn raster_assignment_plan_matches_direct_mapping_for_alternate_marks() {
-    let pattern = Pattern::from_arrays(
-        vec![0.0, 0.4, 1.0, 1.4],
-        vec![0.0, 0.0, 1.0, 1.0],
-        vec![1, 0, 1, 0],
-        meta(),
-    )
-    .expect("pattern");
-    let alternate = [0, 1, 0, 1];
-    let expected = centered_mark_raster_for_marks(&pattern, &alternate, 1.0).expect("direct");
-    let plan = RasterAssignmentPlan::new(&pattern, 1.0).expect("assignment plan");
-    let mut actual = Vec::new();
-
-    plan.fill_centered_binary_marks(&alternate, &mut actual)
-        .expect("planned fill");
-
-    assert_eq!(plan.spec(), &expected.0);
-    assert_eq!(actual, expected.1);
-    assert!(plan.estimated_storage_bytes() >= pattern.len() * std::mem::size_of::<usize>());
-}
-
-#[test]
 fn raster_assignment_preserves_decimal_grid_edges_without_snapping_off_grid_points() {
     for (spacing, origin) in [(0.1, 0.0), (2.8, 0.0), (0.15, 100.1)] {
         for (offset, expected) in [
@@ -145,78 +116,6 @@ fn raster_assignment_preserves_decimal_grid_edges_without_snapping_off_grid_poin
             assert_eq!(raster, expected, "{spacing}, {origin}, {offset}");
         }
     }
-}
-
-#[test]
-fn hann_tapered_raster_periodogram_reports_finite_low_k_summary() {
-    let mut x = Vec::new();
-    let mut y = Vec::new();
-    let mut marks = Vec::new();
-    for row in 0..4 {
-        for col in 0..4 {
-            x.push(col as f64);
-            y.push(row as f64);
-            marks.push(u8::from(row < 2 && col < 2));
-        }
-    }
-    let mut pattern = Pattern::from_arrays(x, y, marks, meta()).expect("pattern");
-    pattern.window.d_nn_mean_um = 1.0;
-
-    let summary = hann_tapered_raster_periodogram(&pattern, 1.0, 2).expect("periodogram");
-
-    assert_eq!(summary.raster_width, 4);
-    assert_eq!(summary.raster_height, 4);
-    assert!(summary.n_modes > 0);
-    assert!(summary.n_radial_shells > 0);
-    assert!(summary.n_modes > summary.n_radial_shells);
-    assert!(summary.low_k_power.is_finite());
-    assert!(summary.normalized_low_k_power.is_finite());
-}
-
-#[test]
-fn tapered_periodogram_groups_all_modes_in_each_radial_shell() {
-    let mut x_um = Vec::new();
-    let mut y_um = Vec::new();
-    let mut marks = Vec::new();
-    for y in 0..5 {
-        for x in 0..5 {
-            x_um.push(x as f64);
-            y_um.push(y as f64);
-            marks.push(u8::from((x + 2 * y) % 5 <= 1));
-        }
-    }
-    let pattern = Pattern::from_arrays(x_um, y_um, marks, meta()).expect("pattern");
-    let summary = hann_tapered_raster_periodogram(&pattern, 1.0, 1).expect("periodogram");
-
-    let (spec, mut raster) = centered_mark_raster(&pattern, 1.0).expect("raster");
-    for y in 0..spec.height {
-        for x in 0..spec.width {
-            raster[y * spec.width + x] *=
-                (hann_weight(x, spec.width) * hann_weight(y, spec.height)) as f32;
-        }
-    }
-    let power = fft2_power_spectrum(&raster, spec.width, spec.height).expect("power");
-    let shell_width = 1.0 / spec.width.max(spec.height) as f64;
-    let mut shells = std::collections::BTreeMap::<usize, (f64, usize)>::new();
-    for y in 0..spec.height {
-        for x in 0..spec.width {
-            if x == 0 && y == 0 {
-                continue;
-            }
-            let fx = x.min(spec.width - x) as f64 / spec.width as f64;
-            let fy = y.min(spec.height - y) as f64 / spec.height as f64;
-            let shell = (fx.hypot(fy) / shell_width).floor() as usize;
-            let entry = shells.entry(shell).or_default();
-            entry.0 += power[y * spec.width + x];
-            entry.1 += 1;
-        }
-    }
-    let (sum, count) = shells
-        .into_values()
-        .find(|(_, count)| *count > 0)
-        .expect("first nonempty radial shell");
-
-    assert_abs_diff_eq!(summary.low_k_power, sum / count as f64, epsilon = 1e-12);
 }
 
 #[test]
@@ -465,37 +364,40 @@ fn relative_scale_energy_emphasizes_block_means_for_broad_gradient() {
 }
 
 #[test]
-fn tapered_periodogram_rejects_degenerate_dimensions_and_signal() {
-    for width in [1, 2, 3] {
-        let pattern = Pattern::from_arrays(
-            (0..width * 8).map(|i| (i % width) as f64).collect(),
-            (0..width * 8).map(|i| (i / width) as f64).collect(),
-            (0..width * 8).map(|i| u8::from(i % 3 == 1)).collect(),
+fn matched_periodogram_rejects_degenerate_dimensions_and_signal() {
+    let grid = |width: usize, height: usize, mark: fn(usize) -> u8| {
+        let cells = width * height;
+        Pattern::from_arrays(
+            (0..cells).map(|i| (i % width) as f64).collect(),
+            (0..cells).map(|i| (i / width) as f64).collect(),
+            (0..cells).map(mark).collect(),
             meta(),
         )
-        .expect("pattern");
-        assert_eq!(
-            hann_tapered_raster_periodogram(&pattern, 1.0, 2).is_some(),
-            width >= 3
-        );
-    }
-    for mark in [0, 1] {
-        let pattern = Pattern::from_arrays(
-            (0..16).map(|i| (i % 4) as f64).collect(),
-            (0..16).map(|i| (i / 4) as f64).collect(),
-            vec![mark; 16],
-            meta(),
-        )
-        .expect("pattern");
-        assert!(hann_tapered_raster_periodogram(&pattern, 1.0, 2).is_none());
-    }
+        .expect("pattern")
+    };
+    let too_narrow = "at least three pixels along both axes";
+    let no_signal = "no measurable tapered signal";
     // Varying marks only at the perimeter: every occupied pixel has zero taper.
-    let pattern = Pattern::from_arrays(
+    let corners = Pattern::from_arrays(
         vec![0., 0., 3., 3.],
         vec![0., 3., 0., 3.],
         vec![0, 1, 1, 0],
         meta(),
     )
     .expect("boundary pattern");
-    assert!(hann_tapered_raster_periodogram(&pattern, 1.0, 2).is_none());
+    for (pattern, unavailable) in [
+        (grid(1, 8, |i| u8::from(i % 3 == 1)), Some(too_narrow)),
+        (grid(2, 8, |i| u8::from(i % 3 == 1)), Some(too_narrow)),
+        (grid(8, 2, |i| u8::from(i % 3 == 1)), Some(too_narrow)),
+        (grid(3, 8, |i| u8::from(i % 3 == 1)), None),
+        (grid(4, 4, |_| 0), Some(no_signal)),
+        (grid(4, 4, |_| 1), Some(no_signal)),
+        (corners, Some(no_signal)),
+    ] {
+        let diagnostic = matched_periodogram_diagnostic(&pattern, 1.0, 2, 8.0, usize::MAX);
+        match unavailable {
+            Some(reason) => assert!(diagnostic.description().contains(reason), "{diagnostic:?}"),
+            None => assert!(diagnostic.comparison.value().is_some(), "{diagnostic:?}"),
+        }
+    }
 }

@@ -20,22 +20,8 @@ pub fn beta_posterior_group_summary(pattern: &Pattern) -> Result<BetaPosteriorSu
     let prior_beta = 1.0;
     let (posterior_mean, credible_interval_95) =
         beta_posterior_summary(pattern.n_marked(), pattern.len(), prior_alpha, prior_beta)?;
-    let groups = group_summaries(pattern, prior_alpha, prior_beta)?;
+    let (groups, grouping) = group_summaries(pattern, prior_alpha, prior_beta)?;
     let group_posterior_mean_range = posterior_mean_range(&groups);
-    let mut diagnostics = vec![
-        "Beta posterior group diagnostic with fixed Beta(1,1) prior.".into(),
-        "Diagnostic output is exploratory and does not change the primary endpoint.".into(),
-    ];
-    if pattern.component_id.is_some() && groups.len() >= 2 {
-        diagnostics
-            .push("Grouped by component_id because multiple components were available.".into());
-    } else {
-        diagnostics.push(
-            "Grouped by coordinate median quadrants because component groups were unavailable."
-                .into(),
-        );
-    }
-
     Ok(BetaPosteriorSummary {
         diagnostic_name: "beta_posterior_group_summary_v1".into(),
         n_cells: pattern.len(),
@@ -46,7 +32,11 @@ pub fn beta_posterior_group_summary(pattern: &Pattern) -> Result<BetaPosteriorSu
         credible_interval_95,
         group_posterior_mean_range,
         groups,
-        diagnostics,
+        diagnostics: vec![
+            "Beta posterior group diagnostic with fixed Beta(1,1) prior.".into(),
+            "Diagnostic output is exploratory and does not change the primary endpoint.".into(),
+            grouping.into(),
+        ],
     })
 }
 
@@ -54,7 +44,7 @@ fn group_summaries(
     pattern: &Pattern,
     prior_alpha: f64,
     prior_beta: f64,
-) -> Result<Vec<BetaPosteriorGroupSummary>> {
+) -> Result<(Vec<BetaPosteriorGroupSummary>, &'static str)> {
     use std::collections::{BTreeMap, BTreeSet};
 
     let mut groups: BTreeMap<String, (usize, usize)> = BTreeMap::new();
@@ -65,7 +55,7 @@ fn group_summaries(
         .map(|ids| ids.iter().copied().collect::<BTreeSet<_>>().len() >= 2)
         .unwrap_or(false);
 
-    if use_components {
+    let grouping = if use_components {
         let component_id = pattern.component_id.as_deref().expect("checked above");
         for (index, component) in component_id.iter().copied().enumerate() {
             push_group(
@@ -74,6 +64,7 @@ fn group_summaries(
                 pattern.mark[index],
             );
         }
+        "Grouped by component_id because multiple components were available."
     } else {
         let median_x = median_ignoring_nonfinite(pattern.x_um.as_ref()).ok_or_else(|| {
             MarklabError::Compute("beta posterior group x-coordinate median is undefined".into())
@@ -98,9 +89,10 @@ fn group_summaries(
                 pattern.mark[index],
             );
         }
-    }
+        "Grouped by coordinate median quadrants because component groups were unavailable."
+    };
 
-    groups
+    let groups = groups
         .into_iter()
         .map(|(group, (n_cells, n_marked))| {
             let (posterior_mean, credible_interval_95) =
@@ -113,7 +105,8 @@ fn group_summaries(
                 credible_interval_95,
             })
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok((groups, grouping))
 }
 
 fn push_group(
@@ -195,7 +188,7 @@ mod tests {
 
     #[test]
     fn coordinate_groups_use_average_even_medians() {
-        let pattern = Pattern::from_arrays(
+        let mut pattern = Pattern::from_arrays(
             vec![0.0, 1.0, 100.0, 101.0],
             vec![0.0, 1.0, 100.0, 101.0],
             vec![1, 0, 1, 0],
@@ -213,5 +206,12 @@ mod tests {
         group_sizes.sort_unstable();
 
         assert_eq!(group_sizes, vec![2, 2]);
+
+        // One component leaves the quadrants in use, and the text must say so.
+        pattern.component_id = Some(vec![7; 4].into_boxed_slice());
+        let one_component =
+            beta_posterior_group_summary(&pattern).expect("beta posterior group diagnostic");
+        assert_eq!(one_component, output);
+        assert!(output.diagnostics[2].contains("coordinate median quadrants"));
     }
 }

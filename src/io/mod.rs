@@ -117,23 +117,39 @@ impl<'mask> PatternLoader<'mask> {
     }
 }
 
+#[cfg(any(feature = "csv", feature = "parquet"))]
 fn load_cells(
     path: &Path,
     mask: &TumorMask,
     allow_sparse: bool,
     admit: Option<RetainedCellAdmission<'_>>,
 ) -> Result<PatternLoadResult> {
-    let extension = path
-        .extension()
-        .and_then(|value| value.to_str())
-        .map(str::to_ascii_lowercase);
-    match extension.as_deref() {
-        Some("csv") => load_csv_path(path, mask, allow_sparse, admit),
-        Some("parquet") => load_parquet_path(path, mask, allow_sparse, admit),
-        _ => Err(MarklabError::Schema(
-            "cell input extension must be .parquet or .csv".into(),
-        )),
-    }
+    let source_name = cell_table_source_name(path)?;
+    let mut builder =
+        pattern_builder::PatternBuilder::with_sparse_policy(mask, source_name, allow_sparse)
+            .with_retained_admission(admit);
+    let maximum_bytes = builder.maximum_input_bytes();
+    let file = bounded_file::open(path, maximum_bytes)
+        .map_err(|error| bounded_input_error(path, "cell table", error))?;
+    tracing::info_span!("marklab_stage", stage_name = "decode_and_filter").in_scope(|| {
+        visit_cell_table(path, file, maximum_bytes, |row, row_number| {
+            builder.push(row, row_number)
+        })
+    })?;
+    builder.finish()
+}
+
+#[cfg(not(any(feature = "csv", feature = "parquet")))]
+fn load_cells(
+    path: &Path,
+    _mask: &TumorMask,
+    _allow_sparse: bool,
+    _admit: Option<RetainedCellAdmission<'_>>,
+) -> Result<PatternLoadResult> {
+    cell_table_source_name(path)?;
+    Err(MarklabError::Schema(
+        "cell tables need the csv or parquet feature".into(),
+    ))
 }
 
 pub(crate) fn cell_table_source_name(path: &Path) -> Result<&'static str> {
@@ -209,56 +225,4 @@ pub(crate) fn checked_finite(value: f32, column: &str) -> Result<f32> {
     } else {
         Err(MarklabError::Schema(format!("{column} must be finite")))
     }
-}
-
-#[cfg(feature = "csv")]
-fn load_csv_path(
-    path: &Path,
-    mask: &TumorMask,
-    allow_sparse: bool,
-    admit: Option<RetainedCellAdmission<'_>>,
-) -> Result<PatternLoadResult> {
-    csv::load_pattern_csv_with_builder(
-        path,
-        pattern_builder::PatternBuilder::with_sparse_policy(mask, "CSV", allow_sparse)
-            .with_retained_admission(admit),
-    )
-}
-
-#[cfg(not(feature = "csv"))]
-fn load_csv_path(
-    _path: &Path,
-    _mask: &TumorMask,
-    _allow_sparse: bool,
-    _admit: Option<RetainedCellAdmission<'_>>,
-) -> Result<PatternLoadResult> {
-    Err(MarklabError::Schema(
-        "CSV input support is disabled; enable the csv feature".into(),
-    ))
-}
-
-#[cfg(feature = "parquet")]
-fn load_parquet_path(
-    path: &Path,
-    mask: &TumorMask,
-    allow_sparse: bool,
-    admit: Option<RetainedCellAdmission<'_>>,
-) -> Result<PatternLoadResult> {
-    parquet::loader::load_pattern_parquet_with_builder(
-        path,
-        pattern_builder::PatternBuilder::with_sparse_policy(mask, "Parquet", allow_sparse)
-            .with_retained_admission(admit),
-    )
-}
-
-#[cfg(not(feature = "parquet"))]
-fn load_parquet_path(
-    _path: &Path,
-    _mask: &TumorMask,
-    _allow_sparse: bool,
-    _admit: Option<RetainedCellAdmission<'_>>,
-) -> Result<PatternLoadResult> {
-    Err(MarklabError::Schema(
-        "Parquet input support is disabled; enable the parquet feature".into(),
-    ))
 }

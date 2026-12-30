@@ -4,7 +4,10 @@ use thiserror::Error;
 
 use marklab_numerics::summation::NeumaierSum;
 
-use crate::marks::{DeclaredScalarPatternInput, ScalarMarkId};
+use crate::{
+    categorical_neighborhood_mixing::entropy_nats,
+    marks::{DeclaredScalarPatternInput, ScalarMarkId},
+};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -153,7 +156,7 @@ pub fn soft_class_composition(
         .map(|sum| sum.total() / rows as f64)
         .collect::<Vec<_>>();
     let mut mean_row_entropy = row_entropy_sum.total() / rows as f64;
-    let mut aggregate_entropy = entropy(&means);
+    let mut aggregate_entropy = entropy_nats(&means);
     let mut effective_class_count = aggregate_entropy.exp();
     if effective_class_count > classes as f64 {
         // f32 row sums can slightly exceed one. Clamp only impossible counts to preserve
@@ -193,14 +196,6 @@ pub fn soft_class_composition(
         estimated_storage_bytes,
         limits: *limits,
     })
-}
-
-fn entropy(values: &[f64]) -> f64 {
-    values
-        .iter()
-        .filter(|value| **value > 0.0)
-        .map(|value| -*value * value.ln())
-        .sum()
 }
 
 pub(crate) fn configuration_digest(

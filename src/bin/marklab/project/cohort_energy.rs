@@ -10,7 +10,7 @@ use super::{
         Analysis, Method, PreparedInput, Requirements, MAXIMUM_ELEMENTS, MAXIMUM_EVALUATIONS,
     },
     durable::{Codec, NodeContract},
-    result_check::invalid,
+    result_check::{invalid, is_permutation_p_value},
     CliError,
 };
 use crate::cli_error::memory_budget;
@@ -149,8 +149,6 @@ fn contract(
 }
 
 fn validate(analysis: &Analysis<EnergyDistanceSpec>, output: &EnergyOutput) -> io::Result<()> {
-    let minimum_p = 1.0 / (analysis.spec.permutations + 1) as f64;
-    let lattice = output.p_value * (analysis.spec.permutations + 1) as f64;
     let output_path_identity = serde_json::to_vec(&output.input)
         .map_err(|error| invalid(format!("decoded input path is invalid: {error}")))?;
     if output.format != "marklab.cohort_energy"
@@ -161,9 +159,7 @@ fn validate(analysis: &Analysis<EnergyDistanceSpec>, output: &EnergyOutput) -> i
             .matches(&output.design, &output.groups, output.feature_count)
         || output.metric != energy_metric_name(analysis.spec.metric)
         || !output.energy_distance.is_finite()
-        || !output.p_value.is_finite()
-        || !(minimum_p..=1.0).contains(&output.p_value)
-        || (lattice - lattice.round()).abs() > 1e-9
+        || !is_permutation_p_value(output.p_value, analysis.spec.permutations)
         || output.permutations != analysis.spec.permutations
         || output.seed != analysis.spec.seed
         || analysis.requirements.evaluations > MAXIMUM_EVALUATIONS

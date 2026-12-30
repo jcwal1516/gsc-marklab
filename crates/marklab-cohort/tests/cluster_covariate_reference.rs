@@ -56,6 +56,54 @@ fn cluster_covariate_result_matches_cluster_qr_fwl_oracle() {
 }
 
 #[test]
+fn identity_relabelings_count_as_ties() {
+    // Rational enumeration: no other order of these four residuals reaches the observed |t|.
+    let records = [
+        ("a1", "A", 5.8, 0.4),
+        ("a2", "A", 5.3, 1.0),
+        ("b1", "B", 1.2, 0.8),
+        ("b2", "B", 1.3, 0.9),
+    ]
+    .into_iter()
+    .map(
+        |(id, group, outcome, covariate)| ClusterCovariatePatientRecord {
+            patient_id: id.into(),
+            cluster_id: id.into(),
+            group: group.into(),
+            outcome,
+            covariate_names: vec!["age".into()],
+            covariates: vec![covariate],
+        },
+    )
+    .collect::<Vec<_>>();
+    for seed in 1..=4 {
+        let spec = CovariatePermutationSpec {
+            permutations: 999,
+            seed,
+            ..spec()
+        };
+        let shuffles = Shuffles {
+            namespace: NAMESPACE,
+            seed,
+            permutations: spec.permutations,
+            blocks: &one_block(4),
+        };
+        let identities = shuffles
+            .sources()
+            .filter(|sources| sources == &[0, 1, 2, 3])
+            .count();
+        assert!((20..70).contains(&identities), "{identities}");
+        assert_eq!(
+            cluster_covariate_matrix_freedman_lane(&records, &spec)
+                .expect("cluster result")
+                .p_value,
+            2.0 * ((identities as f64 + 1.0) / 1000.0),
+            "seed {seed}"
+        );
+    }
+}
+
+#[test]
 fn cluster_covariate_rejects_broken_hierarchy_matrix_and_rank() {
     let mut duplicate = records();
     duplicate[9].patient_id = duplicate[0].patient_id.clone();

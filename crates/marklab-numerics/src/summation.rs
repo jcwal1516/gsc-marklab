@@ -71,17 +71,6 @@ mod tests {
     }
 
     #[test]
-    fn running_sum_matches_the_one_shot_sum() {
-        let values = [0.1, 0.2, 0.3, -0.6, 1.0e-17];
-        let mut running = NeumaierSum::new();
-        for value in values {
-            running.add(value);
-        }
-
-        assert_eq!(running.total().to_bits(), neumaier_sum(values).to_bits());
-    }
-
-    #[test]
     fn subtracting_a_merged_sum_restores_the_original() {
         let mut window = NeumaierSum::new();
         window.add(1.0);

@@ -5,10 +5,11 @@ use marklab_bayes::protocol::arbitrary_window_lgcp_agreement::{agreement, Numpyr
 
 use super::arbitrary_window_ipp::{
     ArbitraryWindowLimitArgs, ArbitraryWindowMembershipInputArgs, ArbitraryWindowPriorArgs,
+    DrawNodeWorkArgs,
 };
 use super::arbitrary_window_lgcp_fit::{self, LgcpFieldArgs, LgcpPredictionArgs};
 use super::numpyro_replay::FieldThresholdArgs;
-use super::{exchange, publish_json, worker_identity, CliError, PosteriorSamplingArgs};
+use super::{exchange, publish_json, worker_identity, CliError, NutsArgs};
 
 const WORKER: &str = "marklab_numpyro_arbitrary_window_lgcp_worker.py";
 
@@ -21,12 +22,11 @@ pub(crate) struct Arguments {
     #[command(flatten)]
     field: LgcpFieldArgs,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    nuts: NutsArgs,
     #[command(flatten)]
     limits: ArbitraryWindowLimitArgs,
-    /// Upper bound on draw node work.
-    #[arg(long)]
-    maximum_draw_node_work: u64,
+    #[command(flatten)]
+    draw_work: DrawNodeWorkArgs,
     #[command(flatten)]
     prediction: LgcpPredictionArgs,
     #[command(flatten)]
@@ -51,7 +51,7 @@ pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
         field: arguments.field,
         nuts: arguments.nuts,
         limits: arguments.limits,
-        maximum_draw_node_work: arguments.maximum_draw_node_work,
+        draw_work: arguments.draw_work,
         prediction: arguments.prediction,
         timeout_seconds: arguments.timeout_seconds,
         out: std::path::PathBuf::new(),

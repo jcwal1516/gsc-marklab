@@ -14,7 +14,7 @@ use super::{
     bayes,
     durable::{self, Codec, NodeContract, Source, SourceNode},
     result_check::invalid,
-    CliError, MAXIMUM_RESULT_BYTES,
+    CliError,
 };
 use crate::bayes::complementarity::{self, Output, SPLIT_POLICY, WORKER as WORKER_NAME};
 use crate::cli_error::memory_budget;
@@ -79,11 +79,6 @@ pub(super) fn run(args: TestCellPatchComplementarityProjectArgs) -> Result<(), C
     let retained = retained_bytes(source_bytes, &request, request_bytes.len())?;
     super::require_within_budget("cell-patch complementarity", retained, memory_bytes)?;
     let output_estimate = output_bytes_upper_bound(&request)?;
-    if output_estimate > MAXIMUM_RESULT_BYTES {
-        return Err(CliError::Input(format!(
-            "cell-patch complementarity output estimate {output_estimate} exceeds durable result limit {MAXIMUM_RESULT_BYTES}"
-        )));
-    }
     let peak = retained
         .checked_add(output_estimate)
         .ok_or_else(|| CliError::Input("complementarity peak memory overflowed".into()))?;

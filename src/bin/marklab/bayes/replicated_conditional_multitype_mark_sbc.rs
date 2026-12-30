@@ -10,7 +10,7 @@ use super::conditional_multitype_mark::{ConditionalMarkLimitArgs, ConditionalMar
 use super::conditional_multitype_mark_sbc::EnumerationArgs;
 use super::cross_backend::{self, sbc_worker};
 use super::replicated_conditional_multitype_mark::{self, Args as FitArgs, MarkHierarchyPriorArgs};
-use super::{CliError, PosteriorSamplingArgs};
+use super::{CliError, NutsArgs};
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
@@ -28,7 +28,7 @@ pub(crate) struct Args {
     #[arg(long)]
     replicates: u32,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    nuts: NutsArgs,
     /// Upper bound on patients.
     #[arg(long)]
     maximum_patients: usize,

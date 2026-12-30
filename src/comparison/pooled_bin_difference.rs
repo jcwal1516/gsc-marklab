@@ -1,11 +1,10 @@
 use crate::{
     common::seeds::{derive_seed, SeedEndpoint},
-    comparison::{
-        curves::{max_abs_standardized_difference, validate_curves},
-        result::CurveComparisonAnalysis,
-    },
+    comparison::curves::{max_abs_standardized_difference, validate_curves},
     errors::{MarklabError, Result},
-    inference::scalar_pvalues::{permutation_p_value_with_spec, PermutationTestSpec, Tail},
+    inference::scalar_pvalues::{
+        permutation_p_value_with_rounding, PermutationTestSpec, Rounded, Tail,
+    },
     output::CurveComparisonResult,
     permutation::labels::deterministic_shuffle,
 };
@@ -31,13 +30,20 @@ pub fn pooled_bin_difference_diagnostic(
 
     let statistic = max_abs_standardized_difference(a, b)?;
     let null_statistics = permuted_statistics(a, b, permutations, seed)?;
-    let pooled_bin_p_value = permutation_p_value_with_spec(
-        statistic,
+    // Each ratio divides a difference by at least the larger value, so reading, subtracting and
+    // dividing move it by at most eight units of 2^-53.
+    let rounded = |value: f64| Rounded {
+        value,
+        error: 4.0 * f64::EPSILON,
+    };
+    let null_statistics = null_statistics.into_iter().map(rounded).collect::<Vec<_>>();
+    let pooled_bin_p_value = permutation_p_value_with_rounding(
+        rounded(statistic),
         &null_statistics,
         PermutationTestSpec::new(Tail::OneSidedHigh, 1),
     )?;
 
-    Ok(CurveComparisonAnalysis::pooled_bin(
+    Ok(CurveComparisonResult::pooled_bin(
         comparison_name,
         statistic,
         pooled_bin_p_value,
@@ -46,8 +52,7 @@ pub fn pooled_bin_difference_diagnostic(
         } else {
             "approximate pooled-bin permutation diagnostic was non-significant; this is not a spatial or per-cell permutation test and does not establish equivalence".into()
         },
-    )
-    .into_output())
+    ))
 }
 
 fn permuted_statistics(a: &[f64], b: &[f64], permutations: usize, seed: u64) -> Result<Vec<f64>> {

@@ -247,6 +247,17 @@ pub fn retrieve_analogous_regions(
     k: u32,
     policy: RetrievalLeakagePolicy,
 ) -> Result<RegionRetrievalResult, RegionRetrievalError> {
+    for (field, value) in [
+        ("query region_id", &query.region_id),
+        ("query patient_id", &query.patient_id),
+        ("query site_id", &query.site_id),
+    ] {
+        if !is_valid_identifier(value) {
+            return Err(RegionRetrievalError::Invalid(crate::identifier_error(
+                field,
+            )));
+        }
+    }
     if k == 0
         || query.embedding.len() != index.feature_names.len()
         || query.embedding.iter().any(|v| !v.is_finite())

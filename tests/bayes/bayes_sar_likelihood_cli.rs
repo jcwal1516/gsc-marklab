@@ -7,18 +7,23 @@ fn lag_and_error_likelihoods_match_two_region_oracles() {
     let inputs = two_regions("region_id,y,x\na,1,0\nb,2,1\n");
     let lag = inputs.run(&likelihood("lag"));
     let error = inputs.run(&likelihood("error"));
+    // W swaps the two regions, so |I - rho W| = 1 - rho^2 = 0.9375. The lag residual
+    // (I - rho W)y - X beta is (0, 0.5); the error residual (I - rho W)(y - X beta) is
+    // (0.3125, 0.625).
+    let gaussian =
+        |rss: f64| 0.9375_f64.ln() - (2.0 * std::f64::consts::PI * 1.44).ln() - rss / (2.0 * 1.44);
     assert_eq!(lag["format"], "marklab.sar_likelihood");
     assert_eq!(lag["model_type"], "lag");
     assert!((lag["log_abs_determinant"].as_f64().unwrap() - 0.9375_f64.ln()).abs() <= 1e-12);
     assert!((lag["residual_sum_squares"].as_f64().unwrap() - 0.25).abs() <= 1e-12);
-    assert!((lag["log_likelihood"].as_f64().unwrap() + 2.353864256690381).abs() <= 1e-12);
+    assert!((lag["log_likelihood"].as_f64().unwrap() - gaussian(0.25)).abs() <= 1e-12);
     assert_eq!(lag["impacts"][0]["predictor"], "x");
     assert!((lag["impacts"][0]["direct"].as_f64().unwrap() - 0.8).abs() <= 1e-12);
     assert!((lag["impacts"][0]["indirect"].as_f64().unwrap() - 0.2).abs() <= 1e-12);
     assert!((lag["impacts"][0]["total"].as_f64().unwrap() - 1.0).abs() <= 1e-12);
     assert_eq!(error["model_type"], "error");
     assert!((error["residual_sum_squares"].as_f64().unwrap() - 0.48828125).abs() <= 1e-12);
-    assert!((error["log_likelihood"].as_f64().unwrap() + 2.4366008018292704).abs() <= 1e-12);
+    assert!((error["log_likelihood"].as_f64().unwrap() - gaussian(0.48828125)).abs() <= 1e-12);
     assert_eq!(error["impacts"], serde_json::json!([]));
     assert_eq!(
         error["claim_status"],

@@ -7,7 +7,7 @@ use super::super::profile::{
 };
 use crate::columnar::{
     admission::{admit_cell_embedding_record, CellEmbeddingRecordProfile},
-    ColumnarError, ParquetFailure,
+    ColumnarError,
 };
 
 pub(super) fn validate_embedding_record(
@@ -34,8 +34,4 @@ pub(super) fn validate_embedding_record(
         return Err(ColumnarError::ArtifactBindingMismatch);
     }
     Ok(dimension)
-}
-
-pub(super) fn parquet_failure(reason: ParquetFailure) -> ColumnarError {
-    ColumnarError::Parquet { reason }
 }

@@ -1,7 +1,10 @@
 use std::collections::HashSet;
 
+use marklab_core::Enclosure;
+
 use super::{
-    max_t::{max_t_observed_order, validate_alpha},
+    max_t::{descending_order, largest_bounds, validate_alpha},
+    numeric::largest_magnitude,
     welch_contrast, CohortInferenceError,
 };
 
@@ -96,9 +99,12 @@ pub fn exact_max_t_calibration(
     }
     let assignments = enumerate_assignments(records.len(), spec.group_a_count, assignment_count)?;
 
+    let magnitudes = (0..endpoint_count)
+        .map(|endpoint| largest_magnitude(records.iter().map(|record| record.values[endpoint])))
+        .collect::<Vec<_>>();
     let statistics = assignments
         .iter()
-        .map(|labels| endpoint_statistics(records, labels))
+        .map(|labels| endpoint_statistics(records, &magnitudes, labels))
         .collect::<Result<Vec<_>, _>>()?;
     let single_step = calibrate_single_step(&statistics, spec.alpha);
     let step_down = calibrate_step_down(&statistics, spec.alpha);
@@ -224,25 +230,30 @@ fn enumerate_assignments(
     Ok(assignments)
 }
 
+/// Magnitude of every studentized endpoint contrast.
 fn endpoint_statistics(
     records: &[MaxTCalibrationRecord],
+    magnitudes: &[f64],
     labels: &[bool],
-) -> Result<Vec<f64>, CohortInferenceError> {
-    (0..records[0].values.len())
-        .map(|endpoint| {
+) -> Result<Vec<Enclosure>, CohortInferenceError> {
+    magnitudes
+        .iter()
+        .enumerate()
+        .map(|(endpoint, magnitude)| {
             let values = records
                 .iter()
                 .map(|record| record.values[endpoint])
                 .collect::<Vec<_>>();
-            welch_contrast(&values, labels).map(|contrast| contrast.studentized)
+            welch_contrast(&values, labels)
+                .map(|contrast| contrast.studentized(*magnitude).bounds.abs())
         })
         .collect()
 }
 
-fn calibrate_single_step(statistics: &[Vec<f64>], alpha: f64) -> MaxTCalibrationMethodResult {
+fn calibrate_single_step(statistics: &[Vec<Enclosure>], alpha: f64) -> MaxTCalibrationMethodResult {
     let maxima = statistics
         .iter()
-        .map(|row| row.iter().map(|value| value.abs()).fold(0.0_f64, f64::max))
+        .map(|row| largest_bounds(row.iter().copied()))
         .collect::<Vec<_>>();
     calibrate(statistics, alpha, |observed| {
         observed
@@ -250,7 +261,7 @@ fn calibrate_single_step(statistics: &[Vec<f64>], alpha: f64) -> MaxTCalibration
             .map(|value| {
                 maxima
                     .iter()
-                    .filter(|maximum| **maximum >= value.abs())
+                    .filter(|maximum| maximum.at_least(*value))
                     .count() as f64
                     / statistics.len() as f64
             })
@@ -258,14 +269,14 @@ fn calibrate_single_step(statistics: &[Vec<f64>], alpha: f64) -> MaxTCalibration
     })
 }
 
-fn calibrate_step_down(statistics: &[Vec<f64>], alpha: f64) -> MaxTCalibrationMethodResult {
+fn calibrate_step_down(statistics: &[Vec<Enclosure>], alpha: f64) -> MaxTCalibrationMethodResult {
     calibrate(statistics, alpha, |observed| {
         exact_step_down_p_values(observed, statistics.iter().map(Vec::as_slice))
     })
 }
 
 fn calibrate_gatekeeping(
-    statistics: &[Vec<f64>],
+    statistics: &[Vec<Enclosure>],
     family_sizes: &[usize],
     alpha: f64,
 ) -> MaxTCalibrationMethodResult {
@@ -304,9 +315,13 @@ fn calibrate_gatekeeping(
     )
 }
 
-fn calibrate<F>(statistics: &[Vec<f64>], alpha: f64, p_values: F) -> MaxTCalibrationMethodResult
+fn calibrate<F>(
+    statistics: &[Vec<Enclosure>],
+    alpha: f64,
+    p_values: F,
+) -> MaxTCalibrationMethodResult
 where
-    F: Fn(&[f64]) -> Vec<f64>,
+    F: Fn(&[Enclosure]) -> Vec<f64>,
 {
     let mut familywise_error_count = 0usize;
     let mut endpoint_rejections = vec![0usize; statistics[0].len()];
@@ -330,10 +345,10 @@ where
 
 // Exhaustive calibration counts the observed assignment in the null itself.
 fn exact_step_down_p_values<'a>(
-    observed: &[f64],
-    null: impl ExactSizeIterator<Item = &'a [f64]> + Clone,
+    observed: &[Enclosure],
+    null: impl ExactSizeIterator<Item = &'a [Enclosure]> + Clone,
 ) -> Vec<f64> {
-    let order = max_t_observed_order(observed);
+    let order = descending_order(observed.iter().map(|statistic| statistic.upper()));
     let mut p_values = vec![0.0; observed.len()];
     let mut previous = 0.0_f64;
     for rank in 0..order.len() {
@@ -341,11 +356,8 @@ fn exact_step_down_p_values<'a>(
         let exceedances = null
             .clone()
             .filter(|row| {
-                order[rank..]
-                    .iter()
-                    .map(|index| row[*index].abs())
-                    .fold(0.0_f64, f64::max)
-                    >= observed[endpoint].abs()
+                largest_bounds(order[rank..].iter().map(|index| row[*index]))
+                    .at_least(observed[endpoint])
             })
             .count();
         previous = previous.max(exceedances as f64 / null.len() as f64);
@@ -497,6 +509,40 @@ mod tests {
         assert!(result.single_step.familywise_error_rate <= 0.1);
         assert!(result.step_down.familywise_error_rate <= 0.1);
         assert!(result.ordered_gatekeeping_step_down.familywise_error_rate <= 0.1);
+    }
+
+    #[test]
+    fn assignments_that_tie_in_exact_arithmetic_stay_tied_after_rescaling() {
+        // Groups of four integers have exact means and squares, so the integer endpoints keep
+        // every tie. Tenths do not.
+        let endpoints = [[7, 3, 8, 5, 1, 4, 2, 6], [2, 8, 5, 6, 4, 7, 3, 1]];
+        let records = |divisor: f64| {
+            (0..8)
+                .map(|patient| MaxTCalibrationRecord {
+                    patient_id: format!("p{patient}"),
+                    endpoints: vec!["e1".into(), "e2".into()],
+                    values: endpoints
+                        .iter()
+                        .map(|values| f64::from(values[patient]) / divisor)
+                        .collect(),
+                })
+                .collect::<Vec<_>>()
+        };
+        for alpha in [0.1, 0.2, 0.3, 0.4, 0.5] {
+            let spec = MaxTCalibrationSpec {
+                group_a_count: 4,
+                family_sizes: vec![1, 1],
+                alpha,
+                maximum_assignments: 70,
+                maximum_assignment_endpoint_evaluations: 63_910,
+                memory_budget_bytes: 1024 * 1024,
+            };
+            assert_eq!(
+                exact_max_t_calibration(&records(10.0), &spec),
+                exact_max_t_calibration(&records(1.0), &spec),
+                "alpha {alpha}"
+            );
+        }
     }
 
     #[test]

@@ -33,13 +33,6 @@ pub(crate) fn permute_fixed_count_into(
     Ok(())
 }
 
-#[cfg(test)]
-pub fn permute_fixed_count_indices(n: usize, n_marked: usize, seed: u64) -> Result<Vec<usize>> {
-    let mut indices = Vec::with_capacity(n);
-    permute_fixed_count_indices_into(n, n_marked, seed, &mut indices)?;
-    Ok(indices)
-}
-
 pub fn permute_fixed_count_indices_into(
     n: usize,
     n_marked: usize,
@@ -98,7 +91,9 @@ impl RandomLabeling {
             mut points,
             values,
             mut eligible,
+            mut rounding,
         } = evaluate(marks)?;
+        rounding.resize(values.len(), 0.0);
         let design = InferenceDesign::random_labeling(
             marks.len(),
             self.permutations,
@@ -123,17 +118,21 @@ impl RandomLabeling {
             for (joint, current) in eligible.iter_mut().zip(evaluated.eligible) {
                 *joint &= current;
             }
+            for (largest, current) in rounding.iter_mut().zip(evaluated.rounding) {
+                *largest = largest.max(current);
+            }
             simulations.push(evaluated.values);
         }
         let eligible_radius_count = eligible.iter().filter(|value| **value).count();
         if eligible_radius_count == 0 {
             return Ok((points, None));
         }
-        let envelope = GlobalEnvelope::from_curves_with_eligibility(
+        let envelope = GlobalEnvelope::from_curves_with_rounding(
             &values,
             &simulations,
             self.alpha,
             &eligible,
+            &rounding,
         )
         .map_err(|error| dependency(error.to_string()))?;
         for (index, point) in points.iter_mut().enumerate() {

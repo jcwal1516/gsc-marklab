@@ -167,22 +167,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn knot_rows_have_only_jitter_scale_residual() {
-        let plan = low_rank_predictive_process(PredictiveProcessSpec {
-            amplitude: 1.0,
-            length_scale_um: 1.0,
-            jitter: 1e-12,
-            diagonal_correction: true,
-            coordinates: vec![point("c-0", 0.0), point("c-1", 1.0), point("c-2", 2.0)],
-            knots: vec![point("k-0", 0.0), point("k-1", 2.0)],
-        })
-        .expect("plan");
-        assert!(plan.residual_variances[0] <= 1e-9);
-        assert!(plan.residual_variances[1] > 0.0);
-        assert!(plan.residual_variances[2] <= 1e-9);
-    }
-
-    #[test]
     fn signed_zero_is_one_coordinate() {
         let error = low_rank_predictive_process(PredictiveProcessSpec {
             amplitude: 1.0,

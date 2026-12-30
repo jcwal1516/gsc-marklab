@@ -5,8 +5,8 @@ use std::{marker::PhantomData, mem::size_of, sync::Arc};
 
 use arrow::{
     array::{
-        Array, ArrayRef, Int64Array, Int64Builder, StringArray, StringBuilder, UInt64Array,
-        UInt64Builder,
+        Array, ArrayRef, FixedSizeListBuilder, Float32Builder, Int64Array, Int64Builder,
+        StringArray, StringBuilder, UInt64Array, UInt64Builder,
     },
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
@@ -14,6 +14,7 @@ use arrow::{
 use marklab_project::{TableColumn, TableColumnType, TableManifestError, TableScalarType};
 
 use super::ColumnarError;
+use crate::EmbeddingStatus;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ColumnRole {
@@ -201,6 +202,58 @@ pub(crate) fn decoded_spatial_chunk_bytes(
         .and_then(|value| value.checked_add(text_bytes))
         .and_then(|value| value.checked_add(values))
         .ok_or(ColumnarError::SizeOverflow)
+}
+
+/// Builds identifier, vector and status columns. A row without a vector is stored as zeros.
+/// `status_bytes` is the space reserved for the status text.
+pub(crate) fn build_embedding_batch<'a>(
+    schema: &Schema,
+    dimension: u32,
+    rows: impl ExactSizeIterator<
+            Item = Result<(&'a str, Option<&'a [f32]>, EmbeddingStatus), ColumnarError>,
+        > + Clone,
+    status_bytes: usize,
+    failure: ColumnarError,
+) -> Result<RecordBatch, ColumnarError> {
+    let row_count = rows.len();
+    let list_length = i32::try_from(dimension).map_err(|_| ColumnarError::SizeOverflow)?;
+    let dimension = usize::try_from(dimension).map_err(|_| ColumnarError::SizeOverflow)?;
+    let component_count = row_count
+        .checked_mul(dimension)
+        .ok_or(ColumnarError::SizeOverflow)?;
+    let identifier_bytes = rows.clone().try_fold(0_usize, |total, row| {
+        total
+            .checked_add(row?.0.len())
+            .ok_or(ColumnarError::SizeOverflow)
+    })?;
+    let list_field = match schema.field(1).data_type() {
+        DataType::FixedSizeList(field, length) if *length == list_length => Arc::clone(field),
+        _ => return Err(failure),
+    };
+    let mut identifiers = StringBuilder::with_capacity(row_count, identifier_bytes);
+    let mut vectors = FixedSizeListBuilder::with_capacity(
+        Float32Builder::with_capacity(component_count),
+        list_length,
+        row_count,
+    )
+    .with_field(list_field);
+    let mut statuses = StringBuilder::with_capacity(row_count, status_bytes);
+    for row in rows {
+        let (identifier, vector, status) = row?;
+        identifiers.append_value(identifier);
+        match vector {
+            Some(vector) => vectors.values().append_slice(vector),
+            None => vectors.values().append_value_n(0.0, dimension),
+        }
+        vectors.append(true);
+        statuses.append_value(status.wire_name());
+    }
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(identifiers.finish()),
+        Arc::new(vectors.finish()),
+        Arc::new(statuses.finish()),
+    ];
+    RecordBatch::try_new(Arc::new(schema.clone()), columns).map_err(|_| failure)
 }
 
 pub(crate) fn build_record_batch<R: LogicalRow>(

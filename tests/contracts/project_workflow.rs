@@ -1066,7 +1066,7 @@ fn marked_workflow_matches_direct_compatibility_path() {
     let mut written = ResultDocument::from_json(
         std::str::from_utf8(&workflow_result_bytes).expect("UTF-8 result JSON"),
     )
-    .expect("result 0.3")
+    .expect("result document")
     .into_marked_pattern()
     .expect("marked result");
     written.timings.clear();

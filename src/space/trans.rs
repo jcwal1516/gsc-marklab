@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use marklab_core::Enclosure;
 use serde::{Deserialize, Serialize};
 
 use super::binning::{bin_count, min_max, minimum_discs_for_two_bins, NearestGrid};
@@ -526,8 +527,11 @@ impl Study<'_> {
         let distribution = |specimen: usize| {
             &scratch.distributions[specimen * scratch.cells..specimen * scratch.cells + cells]
         };
+        let mut largest_magnitude = 0.0_f64;
         for (divergence, &(first, second)) in scratch.weights.iter_mut().zip(pairs) {
-            *divergence = symmetric_kl(distribution(first), distribution(second));
+            let magnitude;
+            (*divergence, magnitude) = symmetric_kl(distribution(first), distribution(second));
+            largest_magnitude = largest_magnitude.max(magnitude);
         }
 
         // Identical distributions have similarity 1 even when R's normalization gives 0/0.
@@ -540,6 +544,21 @@ impl Study<'_> {
             };
         }
         let total = censuses.len() as f64 + 2.0 * scratch.weights.iter().sum::<f64>();
+        // A coverage estimate near zero multiplies the relative error of every probability by up
+        // to the disc count, and each addition over the cells rounds a partial sum. Similarities
+        // then divide by the largest divergence.
+        let discs = censuses.iter().map(|census| census.disc_count).max();
+        let relative = (cells + discs.unwrap_or(0) + 8) as f64 * f64::EPSILON;
+        let weight_error = if maximum > 0.0 {
+            2.0 * (relative * largest_magnitude / maximum + f64::EPSILON)
+        } else {
+            0.0
+        };
+        // Community sums, their squares and the total are each at most one after normalization.
+        // A weight enters them twice in each of three sums, and the normalization repeats that.
+        let pair_count = pairs.len() as f64;
+        let error = 12.0 * pair_count * weight_error / total
+            + (3.0 * pair_count + 2.0 * censuses.len() as f64 + 12.0) * f64::EPSILON;
         let bootstraps = self.bootstraps;
         for (factor, (_, membership)) in self.factors.iter().enumerate() {
             output[factor * 4] = modularity(
@@ -572,7 +591,11 @@ impl Study<'_> {
             let null = &scratch.null[factor * bootstraps..(factor + 1) * bootstraps];
             let observed = slot[0];
             (slot[1], slot[2]) = null_mean_sd(null);
-            slot[3] = null.iter().filter(|value| **value >= observed).count() as f64;
+            let observed = Enclosure::around(observed, error);
+            slot[3] = null
+                .iter()
+                .filter(|value| Enclosure::around(**value, error).at_least(observed))
+                .count() as f64;
         }
     }
 }
@@ -660,17 +683,21 @@ fn smoothed_distribution(
     chao_jost(output, histogram, discs);
 }
 
+/// The divergence and the sum of the magnitudes it adds.
 /// R drops terms missing in either direction before averaging KL divergences in bits.
-fn symmetric_kl(first: &[f64], second: &[f64]) -> f64 {
-    let (mut forward, mut backward) = (0.0, 0.0);
+fn symmetric_kl(first: &[f64], second: &[f64]) -> (f64, f64) {
+    let (mut forward, mut backward, mut magnitude) = (0.0, 0.0, 0.0);
     for (&p, &q) in first.iter().zip(second) {
         if p.is_nan() || q.is_nan() {
             continue;
         }
-        forward += p * (p / q).log2();
+        let bits = (p / q).log2();
+        forward += p * bits;
         backward += q * (q / p).log2();
+        // A relative error in a probability also moves the logarithm, by up to 1.45 bits.
+        magnitude += (p + q) * (bits.abs() + 1.5);
     }
-    (forward + backward) / 2.0
+    ((forward + backward) / 2.0, magnitude / 2.0)
 }
 
 /// Match igraph's directed weighted modularity at resolution 1, including unit self-loops.
@@ -687,6 +714,11 @@ fn modularity(
         .iter()
         .max()
         .map_or(0, |level| *level as usize + 1);
+    // WHY: one community has modularity exactly 0, but summation order leaves rounding noise that
+    // hides the degenerate null.
+    if levels < 2 {
+        return 0.0;
+    }
     inside.clear();
     inside.resize(levels, 0.0);
     strength.clear();

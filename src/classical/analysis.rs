@@ -13,7 +13,7 @@ use crate::{
         seeds::{splitmix64, unit_interval, SeedEndpoint},
     },
     data::Pattern,
-    edge_corrected::inference::{conditional_csr_envelope_on_plans, CurveEvaluation},
+    edge_corrected::inference::{conditional_csr_envelope, CurveEvaluation},
     geom::window::{ObservationWindow2D, ObservationWindowDescriptor},
     mark_pair_plan::erl_workspace_bytes,
 };
@@ -75,13 +75,16 @@ pub fn analyze_classical_spatial_pattern(
         };
         let observed = evaluate(&observed_plan, &mut pair_budget)?;
         let observed_pair_visits = pair_budget.used();
-        let result = conditional_csr_envelope_on_plans(
+        let result = conditional_csr_envelope(
             window,
             &null_design,
             config.limits,
             SeedEndpoint::ClassicalCsr,
             observed,
-            |_, _, plan| evaluate(&plan, &mut pair_budget),
+            |x, y| {
+                let plan = SpatialGeometryPlan2D::new(x, y, window, config.limits)?;
+                evaluate(&plan, &mut pair_budget)
+            },
             |point, lower, upper| {
                 point.inference_eligible = true;
                 point.lower_l = Some(lower);

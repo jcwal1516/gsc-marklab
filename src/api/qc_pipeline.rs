@@ -3,16 +3,14 @@ use std::collections::BTreeMap;
 use crate::{
     common::stats::{mean_ignoring_nonfinite, safe_finite_ratio},
     config::{AnalysisConfig, PermutationStratum},
-    data::{validate::validation_flags_with_counts, Pattern},
+    data::{validate::validation_flags, Pattern},
     errors::{MarklabError, Result},
     geom::components::ComponentSummary,
     output::{QcSummary, StatusFlag},
-    permutation::{labels::permute_fixed_count, stratified::permute_within_strata},
+    permutation::{labels::permute_fixed_count, stratified::StratifiedPermutationPlan},
     qc::stain_gradient::gradient_suspect,
     spectra::structure_factor::PermutationWhitenedSpectrum,
 };
-
-use super::context::MarkedAnalysisContext;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ConfoundingConclusion {
@@ -92,18 +90,11 @@ fn classify_confounding(
 
 pub(super) fn validate_pattern(
     config: &AnalysisConfig,
-    context: &MarkedAnalysisContext<'_>,
+    pattern: &Pattern,
 ) -> Result<(Vec<StatusFlag>, Option<Vec<u32>>)> {
-    let pattern = context.pattern();
     crate::scalar_mark::validate_pattern_probabilities(pattern)
         .map_err(|error| MarklabError::Validation(error.to_string()))?;
-    let mut status_flags = validation_flags_with_counts(
-        pattern,
-        config,
-        context.n_marked(),
-        context.n_unmarked(),
-        context.prevalence(),
-    );
+    let mut status_flags = validation_flags(pattern, config);
     if pattern
         .local_dab_od
         .as_deref()
@@ -177,30 +168,30 @@ pub(super) fn strata_are_mark_homogeneous(marks: &[u8], strata: &[u32]) -> bool 
 pub(super) fn permutation_labels(
     config: &AnalysisConfig,
     pattern: &Pattern,
+    strata: Option<&StratifiedPermutationPlan>,
     permutation_index: usize,
     endpoint: crate::common::seeds::SeedEndpoint,
 ) -> Result<Vec<u8>> {
     let seed =
         crate::common::seeds::derive_seed(config.permutation.seed, endpoint, permutation_index);
-    if config.permutation.stratified {
-        let strata = combined_strata_for(config, pattern)?.ok_or_else(|| {
-            MarklabError::Validation(
-                "stratified permutation requires at least one configured stratum".into(),
-            )
-        })?;
-        permute_within_strata(&pattern.mark, &strata, seed)
-    } else {
-        permute_fixed_count(pattern.len(), pattern.n_marked(), seed)
-    }
+    let Some(plan) = strata else {
+        return permute_fixed_count(pattern.len(), pattern.n_marked(), seed);
+    };
+    let mut labels = Vec::with_capacity(pattern.len());
+    let mut stratum_labels = Vec::with_capacity(plan.maximum_stratum_size());
+    plan.permute_into(seed, &mut labels, &mut stratum_labels)?;
+    Ok(labels)
 }
 
-pub(super) fn combined_strata_for(
-    config: &AnalysisConfig,
-    pattern: &Pattern,
-) -> Result<Option<Vec<u32>>> {
+fn combined_strata_for(config: &AnalysisConfig, pattern: &Pattern) -> Result<Option<Vec<u32>>> {
     let mut columns = Vec::with_capacity(config.permutation.strata_fields.len());
     for field in &config.permutation.strata_fields {
-        let column = stratum_column(field, pattern).ok_or_else(|| {
+        let column = match field {
+            PermutationStratum::QcBin => widened(pattern.qc_bin.as_deref()),
+            PermutationStratum::ComponentId => widened(pattern.component_id.as_deref()),
+        }
+        .filter(|values| values.len() == pattern.len())
+        .ok_or_else(|| {
             MarklabError::Validation(format!(
                 "configured permutation stratum {field:?} is absent or has the wrong length"
             ))
@@ -225,17 +216,8 @@ pub(super) fn combined_strata_for(
     Ok(Some(combined))
 }
 
-pub(super) fn stratum_column(field: &PermutationStratum, pattern: &Pattern) -> Option<Vec<u64>> {
-    match field {
-        PermutationStratum::QcBin => pattern.qc_bin.as_deref().and_then(|values| {
-            (values.len() == pattern.len())
-                .then(|| values.iter().map(|value| u64::from(*value)).collect())
-        }),
-        PermutationStratum::ComponentId => pattern.component_id.as_deref().and_then(|values| {
-            (values.len() == pattern.len())
-                .then(|| values.iter().map(|value| u64::from(*value)).collect())
-        }),
-    }
+fn widened<T: Copy + Into<u64>>(values: Option<&[T]>) -> Option<Vec<u64>> {
+    values.map(|values| values.iter().map(|value| (*value).into()).collect())
 }
 
 #[cfg(test)]

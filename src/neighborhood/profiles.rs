@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    comparison::{curves::max_abs_standardized_difference, result::CurveComparisonAnalysis},
+    comparison::curves::max_abs_standardized_difference,
     errors::{MarklabError, Result},
     geom::spatial_index::SpatialIndex2D,
     multimodal::{
@@ -96,16 +96,13 @@ pub fn compare_territory_profiles(
             let statistic = max_abs_standardized_difference(&left_vector, &right_vector)?;
             let within_margin = margin.map(|margin| statistic <= margin);
 
-            tests.push(
-                CurveComparisonAnalysis::descriptive_margin(
-                    &format!("territory_{}_vs_{}", left.territory_id, right.territory_id),
-                    statistic,
-                    margin,
-                    within_margin,
-                    interpretation_for(statistic, margin, within_margin),
-                )
-                .into_output(),
-            );
+            tests.push(CurveComparisonResult::descriptive_margin(
+                &format!("territory_{}_vs_{}", left.territory_id, right.territory_id),
+                statistic,
+                margin,
+                within_margin,
+                interpretation_for(statistic, margin, within_margin),
+            ));
         }
     }
     Ok(tests)
@@ -286,14 +283,13 @@ fn no_profile_data_result(
     right: &TerritoryProfile,
     margin: Option<f64>,
 ) -> CurveComparisonResult {
-    CurveComparisonAnalysis::insufficient_data(
+    CurveComparisonResult::insufficient_data(
         &format!("territory_{}_vs_{}", left.territory_id, right.territory_id),
         CurveComparisonMethod::DescriptiveMargin,
         "max_abs_standardized_difference",
         margin,
         "insufficient territory profile data: no known cell-type labels are available for this pair; a descriptive margin assessment is unavailable".into(),
     )
-    .into_output()
 }
 
 fn interpretation_for(statistic: f64, margin: Option<f64>, within_margin: Option<bool>) -> String {

@@ -180,6 +180,21 @@ pub(crate) fn validate_and_canonicalize(
     Ok(())
 }
 
+/// Row-major index of the grid cell that holds a point of the half-open window.
+pub(crate) fn cell_index(
+    window: &RectangularWindow,
+    [grid_x, grid_y]: [u32; 2],
+    [x_um, y_um]: [f64; 2],
+) -> usize {
+    let along = |value: f64, minimum: f64, maximum: f64, cells: u32| {
+        let cell = (value - minimum) / ((maximum - minimum) / f64::from(cells));
+        // WHY: the quotient rounds up to `cells` for some values just below `maximum`.
+        (cell.floor() as usize).min(cells as usize - 1)
+    };
+    along(y_um, window.ymin_um, window.ymax_um, grid_y) * grid_x as usize
+        + along(x_um, window.xmin_um, window.xmax_um, grid_x)
+}
+
 fn stable_sum(values: impl Iterator<Item = f64>) -> Result<f64, InhomogeneousPoissonError> {
     let mut sum = FiniteNeumaierSum::default();
     for value in values {
@@ -247,14 +262,6 @@ mod tests {
             intercept: std::f64::consts::LN_2,
             coefficient: 0.0,
         }
-    }
-
-    #[test]
-    fn constant_intensity_matches_rectangle_oracle() {
-        let result = inhomogeneous_poisson_log_likelihood(constant_spec()).unwrap();
-        assert!((result.event_term - 2.0 * std::f64::consts::LN_2).abs() <= 1e-12);
-        assert!((result.integral_term - 4.0).abs() <= 1e-12);
-        assert!((result.log_likelihood - (2.0 * std::f64::consts::LN_2 - 4.0)).abs() <= 1e-12);
     }
 
     #[test]

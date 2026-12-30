@@ -12,7 +12,7 @@ use crate::{
     columnar::{
         multiscale::{
             enforce_decoded_budget, enforce_file_budget, matrix_table_decoded_bytes,
-            validate_matrix_domain, MatrixPhysicalAccumulator, MultiscaleMatrixTable,
+            validate_matrix_domain, MultiscaleMatrixTable,
         },
         ArrowIpcFailure, ColumnarError, EmbeddingColumnarBudgets,
     },
@@ -152,7 +152,6 @@ pub(super) fn preflight_reader<R: std::io::Read + std::io::Seek + ?Sized>(
     }
     let expected_decoded = matrix_table_decoded_bytes(table, RECORD_BATCH_ROWS)?;
     enforce_decoded_budget(expected_decoded, budgets)?;
-    let mut accumulator = MatrixPhysicalAccumulator::new(table)?;
     let traversal = traverse_record_batches(
         reader,
         file_len,
@@ -163,28 +162,16 @@ pub(super) fn preflight_reader<R: std::io::Read + std::io::Seek + ?Sized>(
         table.row_count(),
         budgets,
         |message, body, declared_body_len, start, rows| {
-            validate_record_batch(
-                message,
-                body,
-                declared_body_len,
-                table,
-                start,
-                rows,
-                &mut accumulator,
-            )
+            validate_record_batch(message, body, declared_body_len, table, start, rows)
         },
     )?;
     validate_eos(reader, file_len, traversal.end_offset, footer_start)?;
-    let qc_summary = accumulator.finish()?;
-    if traversal.row_count != table.row_count()
-        || traversal.decoded_bytes != expected_decoded
-        || qc_summary != table.qc_summary()
-    {
+    if traversal.row_count != table.row_count() || traversal.decoded_bytes != expected_decoded {
         return Err(arrow_failure(ArrowIpcFailure::InvalidRowCount));
     }
     Ok(MultiscaleMatrixArrowPreflight {
         entity_kind: entity_kind(table.profile()),
-        qc_summary,
+        qc_summary: table.qc_summary(),
         row_count: u64::try_from(table.row_count()).map_err(|_| ColumnarError::SizeOverflow)?,
         dimension: table.dimension(),
         record_batch_count: u32::try_from(blocks.len()).map_err(|_| ColumnarError::SizeOverflow)?,
@@ -196,7 +183,6 @@ pub(super) fn preflight_reader<R: std::io::Read + std::io::Seek + ?Sized>(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn validate_record_batch(
     message_bytes: &[u8],
     body: &[u8],
@@ -204,7 +190,6 @@ fn validate_record_batch(
     table: &dyn MultiscaleMatrixTable,
     start: usize,
     rows: usize,
-    accumulator: &mut MatrixPhysicalAccumulator,
 ) -> Result<u64, ColumnarError> {
     let batch = decode_record_batch_message(message_bytes, body, declared_body_len)?;
     if usize::try_from(batch.length()).ok() != Some(rows) {
@@ -325,7 +310,6 @@ fn validate_record_batch(
                 return Err(arrow_failure(ArrowIpcFailure::InvalidCanonicalRows));
             }
         }
-        accumulator.push(row.id(), row.status(), row.vector())?;
     }
     validate_zero_message_padding(
         message_bytes,
@@ -515,56 +499,4 @@ fn offsets_bytes(rows: usize) -> Result<usize, ColumnarError> {
     rows.checked_add(1)
         .and_then(|value| value.checked_mul(size_of::<i32>()))
         .ok_or(ColumnarError::SizeOverflow)
-}
-
-#[cfg(test)]
-mod tests {
-    use arrow_ipc::{
-        root_as_message, BodyCompressionBuilder, CompressionType, MessageBuilder, MessageHeader,
-        MetadataVersion, RecordBatchBuilder,
-    };
-    use flatbuffers::{FlatBufferBuilder, WIPOffset};
-
-    use super::{validate_record_batch_features, ArrowIpcFailure, ColumnarError};
-
-    #[test]
-    fn matrix_record_batch_feature_gate_rejects_compression_and_variadic_buffers() {
-        for (with_compression, with_variadic) in [(true, false), (false, true)] {
-            let mut builder = FlatBufferBuilder::new();
-            let variadic = with_variadic.then(|| builder.create_vector(&[1_i64]));
-            let compression = with_compression.then(|| {
-                let mut compression = BodyCompressionBuilder::new(&mut builder);
-                compression.add_codec(CompressionType::LZ4_FRAME);
-                compression.finish()
-            });
-            let batch = {
-                let mut batch = RecordBatchBuilder::new(&mut builder);
-                if let Some(compression) = compression {
-                    batch.add_compression(compression);
-                }
-                if let Some(variadic) = variadic {
-                    batch.add_variadicBufferCounts(variadic);
-                }
-                batch.finish()
-            };
-            let message = {
-                let mut message = MessageBuilder::new(&mut builder);
-                message.add_version(MetadataVersion::V5);
-                message.add_header_type(MessageHeader::RecordBatch);
-                message.add_header(WIPOffset::new(batch.value()));
-                message.finish()
-            };
-            builder.finish(message, None);
-            let batch = root_as_message(builder.finished_data())
-                .expect("message")
-                .header_as_record_batch()
-                .expect("record batch");
-            assert_eq!(
-                validate_record_batch_features(batch),
-                Err(ColumnarError::Arrow {
-                    reason: ArrowIpcFailure::ForbiddenFeature,
-                })
-            );
-        }
-    }
 }

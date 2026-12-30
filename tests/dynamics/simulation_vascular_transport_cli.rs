@@ -89,6 +89,7 @@ fn no_flux_diffusion_conserves_a_centered_impulse() {
     let mut initial = vec![0.0; 9];
     initial[4] = 1.0;
     let mut spec = base_input(initial);
+    spec["spacing_y_um"] = serde_json::json!(0.5);
     spec["diffusion_um2_per_time_row_major"] = serde_json::json!(vec![0.1; 9]);
     let result = step(&spec, "0.1");
     let values = result["final_state"]
@@ -97,9 +98,13 @@ fn no_flux_diffusion_conserves_a_centered_impulse() {
         .iter()
         .map(|row| row["concentration"].as_f64().unwrap())
         .collect::<Vec<_>>();
-    assert!((values[4] - 0.96).abs() < 1e-12);
-    for index in [1, 3, 5, 7] {
-        assert!((values[index] - 0.01).abs() < 1e-12);
+    // Each face carries D dt / h^2 of the impulse: 0.01 along x and 0.04 along y.
+    for (index, expected) in [(4, 0.9), (3, 0.01), (5, 0.01), (1, 0.04), (7, 0.04)] {
+        assert!(
+            (values[index] - expected).abs() < 1e-12,
+            "cell {index}: {} != {expected}",
+            values[index]
+        );
     }
     assert!((values.iter().sum::<f64>() - 1.0).abs() < 1e-12);
     assert!(

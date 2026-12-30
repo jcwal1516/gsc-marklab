@@ -1,6 +1,6 @@
 use crate::edge_corrected::{
-    evaluate_curve, inference::conditional_csr_envelope, prepare_geometry, retained_bytes,
-    unavailable_curve, CorrectedRadius,
+    evaluate_curve, inference::conditional_csr_envelope, prepare_geometry, unavailable_curve,
+    CorrectedRadius,
 };
 use crate::result_vocabulary::{
     ArcMeasureOwner, DuplicatePointPolicy, EdgeCorrection, PairTraversal, SpatialExecutionMode,
@@ -22,15 +22,13 @@ pub fn analyze_isotropic_pair_correlation(
     window: &ObservationWindow2D,
     config: &IsotropicPairCorrelationConfig,
 ) -> Result<IsotropicPairCorrelationResult, IsotropicSpatialError> {
-    let prepared = prepare_geometry::<IsotropicArcBudget>(pattern, window, config.limits, || {
-        retained_bytes::<IsotropicArcBudget, IsotropicPairCorrelationPoint>(
-            pattern.len(),
-            window,
-            config.limits,
-            config.radii_um.len(),
-            config.simulations,
-        )
-    })?;
+    let prepared = prepare_geometry::<IsotropicArcBudget, IsotropicPairCorrelationPoint>(
+        pattern,
+        window,
+        config.limits,
+        config.radii_um.len(),
+        config.simulations,
+    )?;
     let null_design = ClassicalNullDesign::conditional_csr(
         pattern,
         config.simulations,

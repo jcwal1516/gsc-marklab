@@ -4,13 +4,14 @@ use crate::result_vocabulary::{
 use std::collections::{BTreeMap, HashSet};
 
 use marklab_cohort::InferenceDesign;
+use marklab_core::Enclosure;
 use marklab_numerics::summation::neumaier_sum;
 use marklab_project::ContentDigest;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    common::{bounded_label, finite::coordinate_key, identifier_error},
+    common::{bounded_label, digest::DigestFields, finite::coordinate_key, identifier_error},
     geom::spatial_index::SpatialIndex2D,
     ObservationWindow2D,
 };
@@ -162,7 +163,16 @@ pub fn local_multivariate_moran_permutation(
             .map_err(|error| LocalMultivariateMoranError::Invalid(error.to_string()))?;
     let identity = (0..points.len()).collect::<Vec<_>>();
     let observed = evaluate(&standardized, &neighbors, &identity, dimension)?;
+    let rounding_error = statistic_error(
+        points,
+        &standardized,
+        &feature_means,
+        &feature_standard_deviations,
+    );
+    let bounds = |statistic: f64| Enclosure::around(statistic, rounding_error).abs();
+    let observed_bounds = observed.iter().copied().map(bounds).collect::<Vec<_>>();
     let observed_max = observed.iter().copied().map(f64::abs).fold(0.0, f64::max);
+    let observed_max_bounds = bounds(observed_max);
     let mut raw_extreme = vec![0_usize; points.len()];
     let mut adjusted_extreme = vec![0_usize; points.len()];
     let mut global_extreme = 0_usize;
@@ -171,11 +181,11 @@ pub fn local_multivariate_moran_permutation(
             .permuted_indices(replicate)
             .map_err(|error| LocalMultivariateMoranError::Invalid(error.to_string()))?;
         let candidate = evaluate(&standardized, &neighbors, &permutation, dimension)?;
-        let candidate_max = candidate.iter().copied().map(f64::abs).fold(0.0, f64::max);
-        global_extreme += usize::from(candidate_max >= observed_max);
+        let candidate_max = bounds(candidate.iter().copied().map(f64::abs).fold(0.0, f64::max));
+        global_extreme += usize::from(candidate_max.at_least(observed_max_bounds));
         for row in 0..points.len() {
-            raw_extreme[row] += usize::from(candidate[row].abs() >= observed[row].abs());
-            adjusted_extreme[row] += usize::from(candidate_max >= observed[row].abs());
+            raw_extreme[row] += usize::from(bounds(candidate[row]).at_least(observed_bounds[row]));
+            adjusted_extreme[row] += usize::from(candidate_max.at_least(observed_bounds[row]));
         }
     }
     let denominator = permutations as f64 + 1.0;
@@ -362,6 +372,40 @@ fn standardize(
     Ok((standardized, means, standard_deviations))
 }
 
+/// Bound on the rounding error of every location statistic, shared by all relabelings.
+fn statistic_error(
+    points: &[LocalMultivariateMoranPoint],
+    standardized: &[Vec<f64>],
+    means: &[f64],
+    standard_deviations: &[f64],
+) -> f64 {
+    let errors = means.iter().zip(standard_deviations).enumerate();
+    errors
+        .map(|(feature, (mean, standard_deviation))| {
+            let largest = |values: &mut dyn Iterator<Item = f64>| {
+                values
+                    .map(f64::abs)
+                    .fold(mean.abs() / standard_deviation, f64::max)
+            };
+            let magnitude = largest(
+                &mut points
+                    .iter()
+                    .map(|point| point.values[feature] / standard_deviation),
+            );
+            let score = standardized
+                .iter()
+                .map(|row| row[feature].abs())
+                .fold(0.0, f64::max);
+            // Reading and centering a value, then the standard deviation that scales it.
+            let score_error =
+                4.0 * f64::EPSILON * magnitude * (1.0 + score) + 3.0 * f64::EPSILON * score;
+            // A product of two scores, each at most the largest one, and its mean.
+            2.0 * score * score_error + score_error.powi(2) + 4.0 * f64::EPSILON * score.powi(2)
+        })
+        .sum::<f64>()
+        / means.len() as f64
+}
+
 fn dense_strata(
     points: &[LocalMultivariateMoranPoint],
 ) -> Result<Vec<u32>, LocalMultivariateMoranError> {
@@ -434,9 +478,8 @@ fn weights_digest(
     radius_um: f64,
     neighbors: &[Vec<usize>],
 ) -> Result<ContentDigest, LocalMultivariateMoranError> {
-    let mut fields = Vec::<Vec<u8>>::new();
-    fields.push(b"marklab-local-multivariate-moran-row-standardized-v1".to_vec());
-    fields.push(radius_um.to_bits().to_be_bytes().to_vec());
+    let mut fields =
+        DigestFields::new(b"marklab-local-multivariate-moran-row-standardized-v1").float(radius_um);
     for (row, row_neighbors) in neighbors.iter().enumerate() {
         for neighbor in row_neighbors {
             let left = u64::try_from(row).map_err(|_| {
@@ -445,13 +488,10 @@ fn weights_digest(
             let right = u64::try_from(*neighbor).map_err(|_| {
                 LocalMultivariateMoranError::Resource("edge index overflowed".into())
             })?;
-            let mut edge = Vec::with_capacity(16);
-            edge.extend_from_slice(&left.to_be_bytes());
-            edge.extend_from_slice(&right.to_be_bytes());
-            fields.push(edge);
+            fields = fields.edge(left, right);
         }
     }
-    Ok(ContentDigest::from_framed(fields.iter().map(Vec::as_slice)))
+    Ok(fields.finish())
 }
 
 #[cfg(test)]

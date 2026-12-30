@@ -147,6 +147,15 @@ fn analyze_cli_writes_beta_posterior_groups_diagnostic_when_enabled() {
             .len(),
         2
     );
+    let result = &document["analysis"]["result"];
+    assert!(result["diagnostics"]["value"]
+        .get("graph_smoothing")
+        .is_none());
+    assert!(result["timings"]
+        .as_array()
+        .expect("timings")
+        .iter()
+        .any(|stage| stage["stage_name"] == "diagnostic_beta_posterior_groups"));
 
     let report = fs::read_to_string(out.join("report.md")).expect("report");
     assert!(report.contains("Optional diagnostics"));
@@ -311,11 +320,6 @@ fn analyze_cli_writes_requested_intermediate_artifacts() {
 
     let intermediates = out.join("intermediates");
     let filtered = intermediates.join("filtered_cells.parquet");
-    let kgrid = intermediates.join("kgrid.parquet");
-    let raster = intermediates.join("residual_raster.npy");
-    assert!(filtered.exists());
-    assert!(kgrid.exists());
-    assert!(raster.exists());
 
     let mask_text = fs::read_to_string(&mask).expect("read mask");
     let parsed_mask = TumorMask::from_geojson_str(&mask_text).expect("parse mask");
@@ -323,8 +327,60 @@ fn analyze_cli_writes_requested_intermediate_artifacts() {
         .load(&filtered)
         .expect("filtered cells parquet");
     assert_eq!(filtered_pattern.len(), 4);
-    assert!(fs::metadata(kgrid).expect("kgrid metadata").len() > 0);
-    assert_eq!(&fs::read(raster).expect("raster npy")[0..6], b"\x93NUMPY");
+
+    // The 5 x 2 um mask has the area of a disc of diameter sqrt(40 / pi), and neighbours are 1 um
+    // apart. The grid therefore holds the integer pairs with 0 < m^2 + n^2 <= 40 / pi, 36 in all.
+    let step = std::f64::consts::TAU / (40.0 / std::f64::consts::PI).sqrt();
+    let modes = kgrid_rows(&intermediates.join("kgrid.parquet"));
+    assert_eq!(modes.len(), 36);
+    for [kx, ky, k] in &modes {
+        assert!((k - kx.hypot(*ky)).abs() < 1.0e-12, "{kx} {ky} {k}");
+        for component in [kx / step, ky / step] {
+            assert!(
+                (component - component.round()).abs() < 1.0e-9,
+                "{component}"
+            );
+        }
+    }
+    assert!((modes[0][2] - step).abs() < 1.0e-12);
+
+    // Four cells in a row with marks 1, 0, 1, 0 fill one raster row of four 1 um pixels.
+    let raster = fs::read(intermediates.join("residual_raster.npy")).expect("raster npy");
+    assert_eq!(&raster[..8], b"\x93NUMPY\x01\x00");
+    let data = 10 + usize::from(u16::from_le_bytes([raster[8], raster[9]]));
+    let header = std::str::from_utf8(&raster[10..data]).expect("raster header");
+    assert!(header.contains("'descr': '<f4'"), "{header}");
+    assert!(header.contains("'fortran_order': False"), "{header}");
+    assert!(header.contains("'shape': (1, 4)"), "{header}");
+    let values = raster[data..]
+        .chunks(4)
+        .map(|bytes| f32::from_le_bytes(bytes.try_into().expect("whole f32 values")))
+        .collect::<Vec<_>>();
+    assert_eq!(values, [0.5, -0.5, 0.5, -0.5]);
+}
+
+#[cfg(feature = "parquet")]
+fn kgrid_rows(path: &Path) -> Vec<[f64; 3]> {
+    use arrow::{array::AsArray, datatypes::Float64Type};
+
+    let file = fs::File::open(path).expect("kgrid");
+    let reader = marklab_parquet::ParquetRecordBatchReaderBuilder::try_new(file)
+        .expect("kgrid schema")
+        .build()
+        .expect("kgrid reader");
+    let mut rows = Vec::new();
+    for batch in reader {
+        let batch = batch.expect("kgrid rows");
+        let columns = ["kx", "ky", "k"].map(|name| {
+            batch
+                .column_by_name(name)
+                .expect("kgrid column")
+                .as_primitive::<Float64Type>()
+                .values()
+        });
+        rows.extend((0..batch.num_rows()).map(|row| columns.map(|values| values[row])));
+    }
+    rows
 }
 
 #[test]

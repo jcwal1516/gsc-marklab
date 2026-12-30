@@ -5,10 +5,7 @@ use std::fs;
 use crate::{
     data::PatternMeta,
     geom::mask::TumorMask,
-    io::{
-        parquet::{load_pattern_parquet_with_diagnostics, write_filtered_pattern_export_parquet},
-        PatternLoader,
-    },
+    io::{parquet::write_filtered_pattern_export_parquet, PatternLoader},
     Pattern,
 };
 
@@ -46,9 +43,7 @@ fn filtered_parquet_export_preserves_supported_pattern_fields() {
     pattern.local_hematoxylin_od = Some(vec![0.7, 0.8, 0.6, 0.9].into_boxed_slice());
 
     write_filtered_pattern_export_parquet(&pattern, &path).expect("write parquet");
-    let loaded = load_pattern_parquet_with_diagnostics(&path, &mask)
-        .expect("load parquet")
-        .pattern;
+    let loaded = PatternLoader::new(&mask).load(&path).expect("load parquet");
 
     assert_eq!(loaded.x_um.as_ref(), pattern.x_um.as_ref());
     assert_eq!(loaded.y_um.as_ref(), pattern.y_um.as_ref());
@@ -148,9 +143,7 @@ fn optional_absence_preserved() {
             "fabricated {absent}"
         );
     }
-    let loaded = load_pattern_parquet_with_diagnostics(&path, &mask)
-        .expect("load parquet")
-        .pattern;
+    let loaded = PatternLoader::new(&mask).load(&path).expect("load parquet");
 
     assert!(loaded.internal_control_valid_fraction.is_none());
     assert!(loaded.qc_bin.is_none());
@@ -237,7 +230,8 @@ fn parquet_loader_rejects_partially_populated_dense_optional_metrics() {
     writer.write(&batch).expect("write");
     writer.close().expect("close");
 
-    let error = load_pattern_parquet_with_diagnostics(&path, &mask)
+    let error = PatternLoader::new(&mask)
+        .load(&path)
         .expect_err("partially populated metrics must not receive fabricated values");
 
     assert!(error.to_string().contains("local_dab_od"));
@@ -293,109 +287,55 @@ fn csv_parquet_equivalent_rows_produce_equal_pattern() {
     assert_eq!(csv_loaded, parquet_loaded);
 }
 
-#[cfg(feature = "csv")]
 #[test]
-#[ignore = "requires the openly licensed Schurch CSV and a fresh external output directory"]
-fn public_schurch_cells_round_trip_through_csv_parquet_and_geojson() {
-    let source = std::path::PathBuf::from(
-        std::env::var_os("MARKLAB_PUBLIC_SCHURCH_CSV").expect("public raw CSV path"),
-    );
-    let out = std::path::PathBuf::from(
-        std::env::var_os("MARKLAB_PUBLIC_INTERCHANGE_OUT").expect("fresh external output path"),
-    );
-    assert!(!out.exists(), "real-file outputs must be new");
-    fs::create_dir_all(&out).expect("fresh output directory");
-    let csv_path = out.join("A-reg001-b-cells.csv");
-    let parquet_path = out.join("A-reg001-b-cells.parquet");
-    let mut writer = csv::Writer::from_path(&csv_path).expect("derived CSV");
-    writer
-        .write_record([
-            "x_um",
-            "y_um",
-            "mark",
-            "case_id",
-            "timepoint",
-            "protein",
-            "valid_tumor",
-            "valid_ihc",
-        ])
-        .unwrap();
-    let mut reader = csv::Reader::from_path(source).expect("published Schurch CSV");
-    let headers = reader.headers().unwrap().clone();
-    let column = |name| {
-        headers
-            .iter()
-            .position(|value| value == name)
-            .expect("published column")
-    };
-    let (array, region, phenotype, patient, x, y) = (
-        column("TMA_AB"),
-        column("Region"),
-        column("ClusterName"),
-        column("patients"),
-        column("X:X"),
-        column("Y:Y"),
-    );
-    let mut expected_x = Vec::new();
-    let mut expected_y = Vec::new();
-    let mut expected_marks = Vec::new();
-    for record in reader.records() {
-        let record = record.expect("published row");
-        if &record[array] != "A" || &record[region] != "reg001" || &record[phenotype] == "dirt" {
-            continue;
-        }
-        assert_eq!(&record[patient], "1");
-        let x_um = record[x].parse::<f64>().unwrap() * 0.377442;
-        let y_um = record[y].parse::<f64>().unwrap() * 0.377442;
-        let mark = u8::from(&record[phenotype] == "B cells");
-        expected_x.push(x_um);
-        expected_y.push(y_um);
-        expected_marks.push(mark);
-        writer
-            .write_record([
-                x_um.to_string(),
-                y_um.to_string(),
-                mark.to_string(),
-                "p01".into(),
-                "sampled".into(),
-                "published_B_cell_label".into(),
-                "true".into(),
-                "true".into(),
-            ])
-            .unwrap();
-    }
-    writer.flush().unwrap();
-    assert_eq!(expected_x.len(), 1107);
-    assert_eq!(
-        expected_marks.iter().filter(|&&value| value == 1).count(),
-        117
-    );
+fn a_missing_value_in_a_required_column_is_rejected() {
+    use std::{fs::File, sync::Arc};
 
-    let mask_path = out.join("acquired-field.geojson");
-    let (left, bottom, right, top) = (
-        -0.5 * 0.377442,
-        -0.5 * 0.377442,
-        1919.5 * 0.377442,
-        1439.5 * 0.377442,
-    );
-    let geometry = serde_json::json!({"type":"MultiPolygon", "coordinates":[[[
-        [left,bottom], [right,bottom], [right,top], [left,top], [left,bottom]
-    ]]]});
-    fs::write(&mask_path, serde_json::to_vec(&geometry).unwrap()).unwrap();
-    let mask = TumorMask::from_geojson_str(&fs::read_to_string(mask_path).unwrap()).unwrap();
-    let loaded = PatternLoader::new(&mask)
-        .load(&csv_path)
-        .expect("real-data CSV reader");
-    assert_eq!(loaded.x_um.as_ref(), expected_x);
-    assert_eq!(loaded.y_um.as_ref(), expected_y);
-    assert_eq!(loaded.mark.as_ref(), expected_marks);
-    assert_eq!(loaded.meta.case_id, "p01");
-    write_filtered_pattern_export_parquet(&loaded, &parquet_path)
-        .expect("real-data Parquet writer");
-    let replay = PatternLoader::new(&mask)
-        .load(parquet_path)
-        .expect("real-data Parquet reader");
-    assert_eq!(loaded, replay);
+    use arrow::{
+        array::{ArrayRef, BooleanArray, Float64Array, RecordBatch, StringArray, UInt8Array},
+        compute::nullif,
+    };
+    use marklab_parquet::ArrowWriter;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("cells.parquet");
+    let mask = TumorMask::from_geojson_str(
+        r#"{"type":"MultiPolygon","coordinates":[[[[-1,-1],[4,-1],[4,1],[-1,1],[-1,-1]]]]}"#,
+    )
+    .expect("mask");
+    let load = |columns: Vec<(&str, ArrayRef)>| {
+        let batch = RecordBatch::try_from_iter(columns).expect("batch");
+        let file = File::create(&path).expect("file");
+        let mut writer = ArrowWriter::try_new(file, batch.schema(), None).expect("writer");
+        writer.write(&batch).expect("write");
+        writer.close().expect("close");
+        PatternLoader::new(&mask).load(&path)
+    };
+    let text = |value: &str| Arc::new(StringArray::from(vec![value; 3])) as ArrayRef;
+    let complete: Vec<(&str, ArrayRef)> = vec![
+        ("x_um", Arc::new(Float64Array::from(vec![0.0, 1.0, 2.0]))),
+        ("y_um", Arc::new(Float64Array::from(vec![0.0; 3]))),
+        ("mark", Arc::new(UInt8Array::from(vec![1, 1, 0]))),
+        ("case_id", text("case_001")),
+        ("timepoint", text("post")),
+        ("protein", text("MSH6")),
+        ("valid_tumor", Arc::new(BooleanArray::from(vec![true; 3]))),
+        ("valid_ihc", Arc::new(BooleanArray::from(vec![true; 3]))),
+    ];
+    assert_eq!(load(complete.clone()).expect("complete table").len(), 3);
+
+    let second_row = BooleanArray::from(vec![false, true, false]);
+    for (index, (name, column)) in complete.iter().enumerate() {
+        let mut columns = complete.clone();
+        columns[index].1 = nullif(column, &second_row).expect("column with a missing value");
+        let error = load(columns).expect_err(name);
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("column {name} has missing values")),
+            "{name}: {error}"
+        );
+    }
 }
 
 #[test]
@@ -450,9 +390,7 @@ fn parquet_loader_uses_internal_control_local_as_validity_mask() {
     writer.write(&batch).expect("write");
     writer.close().expect("close");
 
-    let loaded = load_pattern_parquet_with_diagnostics(&path, &mask)
-        .expect("load parquet")
-        .pattern;
+    let loaded = PatternLoader::new(&mask).load(&path).expect("load parquet");
 
     assert_eq!(loaded.len(), 2);
     assert_eq!(loaded.n_marked(), 1);
@@ -473,9 +411,9 @@ fn parquet_loader_uses_internal_control_local_as_validity_mask() {
 3.0,0.0,0,case_001,post,MSH6,true,false,unknown\n",
         )
         .expect("write CSV parity input");
-        let csv_loaded = super::csv::load_pattern_csv_with_diagnostics(&csv_path, &mask)
-            .expect("load CSV parity input")
-            .pattern;
+        let csv_loaded = PatternLoader::new(&mask)
+            .load(&csv_path)
+            .expect("load CSV parity input");
 
         assert_eq!(
             (
@@ -589,9 +527,7 @@ fn parquet_loader_excludes_artifact_and_nonviable_rows_from_analysis_window() {
     writer.write(&batch).expect("write");
     writer.close().expect("close");
 
-    let loaded = load_pattern_parquet_with_diagnostics(&path, &mask)
-        .expect("load parquet")
-        .pattern;
+    let loaded = PatternLoader::new(&mask).load(&path).expect("load parquet");
 
     assert_eq!(loaded.mark.as_ref(), &[1, 0]);
     assert!((loaded.window.valid_mask_fraction - (2.0 / 7.0)).abs() < 1e-12);

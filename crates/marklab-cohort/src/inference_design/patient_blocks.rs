@@ -1,3 +1,5 @@
+use marklab_core::Enclosure;
+
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
@@ -89,11 +91,6 @@ pub(crate) fn align_patient_blocks<'id, 'block>(
         })?;
         blocks.push(block);
     }
-    if let Some(patient_id) = by_patient.keys().next() {
-        return Err(CohortInferenceError::InvalidInput(format!(
-            "{context} block assignment names unknown patient {patient_id}"
-        )));
-    }
     Ok(blocks)
 }
 
@@ -132,14 +129,14 @@ impl InferenceDesign {
     pub(crate) fn label_p_value(
         &self,
         observed_labels: &[bool],
-        observed_statistic: f64,
-        mut statistic: impl FnMut(&[bool]) -> Result<f64, CohortInferenceError>,
+        observed: Enclosure,
+        mut statistic: impl FnMut(&[bool]) -> Result<Enclosure, CohortInferenceError>,
     ) -> Result<f64, CohortInferenceError> {
         let mut labels = vec![false; observed_labels.len()];
         let mut tails = TailCounts::default();
         for replicate in 0..self.permutations() {
             self.permute_labels_into(observed_labels, replicate, &mut labels)?;
-            tails.record(statistic(&labels)?, observed_statistic);
+            tails.record(statistic(&labels)?, observed);
         }
         Ok(tails.p_value(self))
     }

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use crate::cli_error::{into_marklab_error, CliError};
 use crate::exclusive_json_output;
-use crate::spec_files::SpecFiles;
+use crate::spec_files::{input_help, SpecFiles};
 use clap::Subcommand;
 use marklab_graph::{
     cellular_complex_workflow, graph_chebyshev_heat_workflow, graph_diffusion_wavelet_workflow,
@@ -41,14 +41,10 @@ pub(crate) enum GraphCommand {
     /// Compute multiscale scattering features on a sparse radius graph.
     SparseRadiusScattering(SpecFiles),
     /// Compute categorical group centralities on a sparse physical-radius graph.
-    GroupCentrality {
-        /// JSON specification containing grouped nodes and resource limits.
-        #[arg(long)]
-        input: PathBuf,
-        /// Destination for the compact centrality result.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    #[command(mut_args(input_help(
+        "JSON specification containing grouped nodes and resource limits"
+    )))]
+    GroupCentrality(SpecFiles),
     /// Compute multiscale graph features with diffusion wavelets.
     DiffusionWavelet(SpecFiles),
     /// Compute graph scattering features from cascaded wavelet transforms.
@@ -98,9 +94,7 @@ pub(crate) fn run_cli(command: GraphCommand) -> Result<(), CliError> {
         GraphCommand::SparseRadiusScattering(files) => {
             files.run("graph", graph_sparse_radius_scattering_workflow)
         }
-        GraphCommand::GroupCentrality { input, out } => {
-            SpecFiles { input, out }.run("graph", graph_group_centrality_workflow)
-        }
+        GraphCommand::GroupCentrality(files) => files.run("graph", graph_group_centrality_workflow),
         GraphCommand::DiffusionWavelet(files) => {
             files.run("graph", graph_diffusion_wavelet_workflow)
         }

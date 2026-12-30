@@ -30,6 +30,6 @@ pub use row_link::{
 };
 pub use writer::write_cell_embedding_table_arrow;
 pub(crate) use writer::{
-    build_record_batch as build_embedding_record_batch,
+    build_record_batch as build_embedding_record_batch, text_bytes as embedding_text_bytes,
     validate_table_bindings as validate_embedding_table_bindings,
 };

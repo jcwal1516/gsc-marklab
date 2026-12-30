@@ -5,7 +5,7 @@ use marklab_cohort::{
 
 mod support;
 
-use support::{one_block, welch, Shuffles, Tails};
+use support::{exact_welch, one_block, welch, Shuffles, Tails};
 
 const NAMESPACE: u64 = 0x636c_7573_7465_725f;
 
@@ -50,6 +50,58 @@ fn whole_cluster_permutation_matches_a_slow_reference_and_rejects_broken_hierarc
         .filter(|record| record.group == "B" || record.cluster_id == "cluster-a1")
         .collect::<Vec<_>>();
     assert!(cluster_level_permutation_test(&too_few_a, &spec).is_err());
+}
+
+#[test]
+fn cluster_relabelings_that_tie_in_exact_arithmetic_count_in_both_tails() {
+    // Cluster means are the tenths. Their patients straddle them, so each mean carries the
+    // rounding error of much larger endpoints.
+    let tenths = [7, 3, 8, 5, 1, 4, 2, 6];
+    let records = tenths
+        .iter()
+        .enumerate()
+        .flat_map(|(cluster, mean)| {
+            [-250.7, 250.7]
+                .into_iter()
+                .enumerate()
+                .map(move |(patient, shift)| ClusterPatientEndpoint {
+                    patient_id: format!("p-{cluster}-{patient}"),
+                    cluster_id: format!("c-{cluster}"),
+                    group: if cluster < 4 { "A" } else { "B" }.into(),
+                    endpoint: *mean as f64 / 10.0 + shift,
+                })
+        })
+        .collect::<Vec<_>>();
+    let observed_labels = (0..8).map(|cluster| cluster < 4).collect::<Vec<_>>();
+    for alternative in [
+        PermutationAlternative::Less,
+        PermutationAlternative::Greater,
+        PermutationAlternative::TwoSided,
+    ] {
+        let spec = ClusterPermutationSpec {
+            group_a: "A".into(),
+            group_b: "B".into(),
+            permutations: 999,
+            seed: 71,
+            alternative,
+        };
+        let shuffles = Shuffles {
+            namespace: NAMESPACE,
+            seed: spec.seed,
+            permutations: spec.permutations,
+            blocks: &one_block(8),
+        };
+        let null = shuffles
+            .labels(&observed_labels)
+            .map(|labels| exact_welch(&tenths, &labels));
+        assert_eq!(
+            cluster_level_permutation_test(&records, &spec)
+                .expect("cluster result")
+                .p_value,
+            Tails::count_exact(exact_welch(&tenths, &observed_labels), null).p_value(alternative),
+            "{alternative:?}"
+        );
+    }
 }
 
 fn records() -> Vec<ClusterPatientEndpoint> {

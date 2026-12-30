@@ -27,32 +27,9 @@ impl OutputTransaction {
                 final_path.display()
             ))
         })?;
+        let replace_empty_target = require_new_or_empty_directory(final_path)?;
         let parent = final_path.parent().unwrap_or_else(|| Path::new("."));
         fs::create_dir_all(parent).map_err(|source| MarklabError::io(parent, source))?;
-
-        let replace_empty_target = match fs::symlink_metadata(final_path) {
-            Ok(metadata) => {
-                if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                    return Err(MarklabError::Validation(format!(
-                        "output path must be a directory and may not be a symbolic link: {}",
-                        final_path.display()
-                    )));
-                }
-                if fs::read_dir(final_path)
-                    .map_err(|source| MarklabError::io(final_path, source))?
-                    .next()
-                    .is_some()
-                {
-                    return Err(MarklabError::Validation(format!(
-                        "refusing to overwrite non-empty output directory: {}",
-                        final_path.display()
-                    )));
-                }
-                true
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(source) => return Err(MarklabError::io(final_path, source)),
-        };
 
         let staging_path = create_staging_directory(parent, file_name)?;
         Ok(Self {
@@ -91,6 +68,33 @@ impl OutputTransaction {
             .map_err(|source| MarklabError::io(&self.final_path, source))?;
         self.committed = true;
         Ok(())
+    }
+}
+
+/// Returns whether an empty directory already occupies the path.
+pub(crate) fn require_new_or_empty_directory(final_path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(final_path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(MarklabError::Validation(format!(
+                    "output path must be a directory and may not be a symbolic link: {}",
+                    final_path.display()
+                )));
+            }
+            if fs::read_dir(final_path)
+                .map_err(|source| MarklabError::io(final_path, source))?
+                .next()
+                .is_some()
+            {
+                return Err(MarklabError::Validation(format!(
+                    "refusing to overwrite non-empty output directory: {}",
+                    final_path.display()
+                )));
+            }
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(MarklabError::io(final_path, source)),
     }
 }
 

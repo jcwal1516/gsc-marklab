@@ -1,7 +1,7 @@
 use super::{
     inference_design::design_error,
     max_t::{adjust_max_t, validate_alpha, validate_endpoint_names, validate_work},
-    numeric::{mean_standard_error, sign_flip_replicate_statistic},
+    numeric::{largest_magnitude, mean_standard_error, sign_flip_replicate_statistic, Studentized},
     paired::{pair_by_patient, validate_conditions, PairMember},
     CohortInferenceError, InferenceDesign, MaxTCorrection, MAXIMUM_PATIENTS,
 };
@@ -90,9 +90,22 @@ pub fn paired_max_t_permutation(
         .iter()
         .map(|values| mean_standard_error(values))
         .collect::<Result<Vec<_>, _>>()?;
+    let magnitudes = (0..endpoint_count)
+        .map(|endpoint| {
+            largest_magnitude(pairs.iter().flat_map(|pair| {
+                [
+                    pair.condition_a.values[endpoint],
+                    pair.condition_b.values[endpoint],
+                ]
+            }))
+        })
+        .collect::<Vec<_>>();
     let observed_statistics = observed
         .iter()
-        .map(|summary| summary.mean / summary.standard_error)
+        .zip(&magnitudes)
+        .map(|(summary, magnitude)| {
+            Studentized::new(summary.mean, summary.standard_error, *magnitude)
+        })
         .collect::<Vec<_>>();
     let design = InferenceDesign::paired_vector_sign_flip(
         pairs.len(),
@@ -113,7 +126,9 @@ pub fn paired_max_t_permutation(
             let signs = design
                 .paired_difference_signs(replicate)
                 .map_err(design_error)?;
-            for (statistic, endpoint_differences) in null.iter_mut().zip(&differences) {
+            for ((statistic, endpoint_differences), magnitude) in
+                null.iter_mut().zip(&differences).zip(&magnitudes)
+            {
                 for ((target, difference), sign) in signed
                     .iter_mut()
                     .zip(endpoint_differences)
@@ -121,7 +136,7 @@ pub fn paired_max_t_permutation(
                 {
                     *target = *difference * f64::from(*sign);
                 }
-                *statistic = sign_flip_replicate_statistic(&signed)?;
+                *statistic = sign_flip_replicate_statistic(&signed, *magnitude)?;
             }
             Ok(())
         },
@@ -132,7 +147,7 @@ pub fn paired_max_t_permutation(
         .map(|(index, endpoint)| PairedMaxTEndpointResult {
             endpoint: endpoint.clone(),
             effect_condition_b_minus_condition_a: observed[index].mean,
-            studentized_statistic: observed_statistics[index],
+            studentized_statistic: observed_statistics[index].value,
             adjusted_p_value: adjusted[index],
         })
         .collect();

@@ -10,7 +10,7 @@ fn predictive_stacking_optimizes_patient_grouped_loo_densities() {
     let input = directory.path().join("log_densities.csv");
     let mut fixture = "patient_id,held_out_unit,model_a,model_b\n".to_owned();
     for index in 0..8 {
-        let (a, b) = if index < 4 {
+        let (a, b) = if index < 5 {
             (0.8_f64, 0.2_f64)
         } else {
             (0.2, 0.8)
@@ -42,8 +42,16 @@ fn predictive_stacking_optimizes_patient_grouped_loo_densities() {
     assert_eq!(result["patient_count"], 8);
     let weights = result["weights"].as_array().unwrap();
     assert_eq!(weights.len(), 2);
-    assert!((weights[0]["weight"].as_f64().unwrap() - 0.5).abs() < 1e-8);
-    assert!((weights[1]["weight"].as_f64().unwrap() - 0.5).abs() < 1e-8);
+    // With `a` patients favouring A and `b` favouring B, the mixture density of an A patient is
+    // p = 0.2 + 0.6 w and that of a B patient is 1 - p, so p = a / (a + b) at the optimum.
+    let weight_a = |a: f64, b: f64| (a / (a + b) - 0.2) / 0.6;
+    let near = |value: &serde_json::Value, expected: f64| {
+        let value = value.as_f64().unwrap();
+        // WHY: the optimizer's objective tolerance of 1e-12 leaves about 4e-7 in a weight.
+        assert!((value - expected).abs() < 1e-6, "{value} != {expected}");
+    };
+    near(&weights[0]["weight"], weight_a(5.0, 3.0));
+    near(&weights[1]["weight"], 1.0 - weight_a(5.0, 3.0));
     assert!(
         (weights
             .iter()
@@ -60,13 +68,18 @@ fn predictive_stacking_optimizes_patient_grouped_loo_densities() {
             .len(),
         8
     );
-    assert_eq!(
-        result["leave_one_patient_out_sensitivity"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
-    );
+    let sensitivity = result["leave_one_patient_out_sensitivity"]
+        .as_array()
+        .unwrap();
+    assert_eq!(sensitivity.len(), 2);
+    let [without_a, without_b] = [weight_a(4.0, 3.0), weight_a(5.0, 2.0)];
+    for (row, [minimum, maximum]) in sensitivity
+        .iter()
+        .zip([[without_a, without_b], [1.0 - without_b, 1.0 - without_a]])
+    {
+        near(&row["leave_one_patient_out_minimum"], minimum);
+        near(&row["leave_one_patient_out_maximum"], maximum);
+    }
     assert_eq!(
         result["weight_interpretation"],
         "predictive_optimization_weights_not_posterior_model_probabilities"

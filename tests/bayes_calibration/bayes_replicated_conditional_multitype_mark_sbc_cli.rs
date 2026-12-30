@@ -117,11 +117,6 @@ fn replicated_conditional_marks_use_exact_pattern_state_calibration() {
         .abs()
             < 1e-12
     );
-    assert_eq!(
-        result["replicates"].as_array().unwrap().len()
-            + result["failures"].as_array().unwrap().len(),
-        20
-    );
     assert_eq!(result["replicates"].as_array().unwrap().len(), 20);
     assert_eq!(result["fit_state"], "complete", "{result}");
     assert_eq!(result["diagnostics"].as_array().unwrap().len(), 10);

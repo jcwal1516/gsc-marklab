@@ -1,7 +1,8 @@
 use crate::is_worker_timeout;
 use crate::validation::require_identifier;
 use crate::validation::{
-    claim_if_complete, is_sha256, validate_fit_state, validate_mcse_summary, SummarySupport,
+    claim_if_complete, differs_from_observed, is_sha256, mean, validate_fit_state,
+    validate_mcse_summary, SummarySupport,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -310,15 +311,25 @@ impl DirichletMultinomialGroupWorkerResult {
                 "Dirichlet-multinomial sampling counts mismatch".into(),
             ));
         }
+        let observed_mean = |group: &str, class: usize| {
+            let patients = request
+                .patients
+                .iter()
+                .filter(|patient| patient.group == group);
+            mean(patients.map(|patient| {
+                patient.counts[class] as f64 / patient.counts.iter().sum::<u64>() as f64
+            }))
+        };
         let mut reference_sum = 0.0;
         let mut comparison_sum = 0.0;
         let mut difference_sum = 0.0;
-        for ((posterior, predictive), class_id) in self
+        for (class, ((posterior, predictive), class_id)) in self
             .posterior
             .classes
             .iter()
             .zip(&self.posterior_predictive.classes)
             .zip(&request.model.class_ids)
+            .enumerate()
         {
             if posterior.class_id != *class_id || predictive.class_id != *class_id {
                 return Err(BayesError::WorkerContract(
@@ -343,6 +354,14 @@ impl DirichletMultinomialGroupWorkerResult {
             ]
             .iter()
             .all(|value| value.is_finite() && (0.0..=1.0).contains(value))
+                || differs_from_observed(
+                    predictive.observed_reference_mean_proportion,
+                    observed_mean(&request.model.reference_group, class),
+                )
+                || differs_from_observed(
+                    predictive.observed_comparison_mean_proportion,
+                    observed_mean(&request.model.comparison_group, class),
+                )
             {
                 return Err(BayesError::WorkerContract(
                     "Dirichlet-multinomial predictive summary is invalid".into(),

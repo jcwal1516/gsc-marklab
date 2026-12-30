@@ -126,9 +126,10 @@ pub(super) fn read_bounded_csv<T>(
 ) -> Result<T> {
     let mut stream =
         bounded_file::open_stream(path, MAXIMUM_CELL_TABLE_BYTES).map_err(|error| match error {
-            BoundedFileError::Io(source) => {
-                MarklabError::Schema(format!("failed to read {label}: {source}"))
-            }
+            BoundedFileError::Io(source) => MarklabError::Schema(format!(
+                "failed to read {label} {}: {source}",
+                path.display()
+            )),
             other => bounded_input_error(path, label, other),
         })?;
     let parsed = parse(csv::Reader::from_reader(&mut stream));
@@ -142,4 +143,24 @@ pub(super) fn read_bounded_csv<T>(
         ));
     }
     parsed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::load_he_cell_table_csv;
+    use crate::MarklabError;
+
+    #[test]
+    fn a_missing_table_is_reported_with_its_path() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("absent.csv");
+
+        let error = load_he_cell_table_csv(&path).expect_err("missing table");
+
+        assert!(
+            matches!(&error, MarklabError::Schema(message)
+                if message.contains("H&E cell CSV") && message.contains(&path.display().to_string())),
+            "{error}"
+        );
+    }
 }

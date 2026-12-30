@@ -1,12 +1,11 @@
 //! The library and the `marklab` binary share this file, so it depends on no crate error type:
 //! each caller maps [`BoundedFileError`] to its own error variant and message.
 //!
-//! Every form follows one algorithm: stat the path and reject anything but a regular file within
-//! the limit (opening a FIFO would block), open it, check the open handle again (the path may
-//! have been swapped), and read at most one byte past the limit, failing if that byte arrives,
-//! so a file that grows after the checks is rejected rather than silently truncated.
-//!
-//! This read-time guarantee applies to `read` and `open_stream` only.
+//! `open`, `open_stream` and `read` stat the path and reject anything but a regular file within
+//! the limit (opening a FIFO would block), open it, and check the open handle again (the path may
+//! have been swapped). `open_stream` and `read` also read at most one byte past the limit and fail
+//! if that byte arrives, so a file that grows after the checks is rejected rather than silently
+//! truncated. `copy` takes an open reader and applies only that last rule.
 
 use std::{
     fs::{self, File, Metadata},

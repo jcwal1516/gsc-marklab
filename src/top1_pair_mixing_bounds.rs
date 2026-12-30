@@ -6,6 +6,7 @@ use crate::{
     mark_pair_plan::PairPlanLimits,
     marks::{DeclaredScalarPatternInput, ScalarMarkId},
     measurement_status_wire::name as measurement_status_name,
+    spatial_config::valid_radius,
     ObservationWindow2D,
 };
 use marklab_numerics::summation::NeumaierSum;
@@ -46,9 +47,7 @@ impl Top1PairMixingBoundsConfig {
         source_class_count: usize,
         limits: Top1PairMixingBoundsLimits,
     ) -> Result<Self, Top1PairMixingBoundsError> {
-        if !radius_um.is_finite()
-            || radius_um <= 0.0
-            || !(radius_um * radius_um).is_finite()
+        if !valid_radius(radius_um)
             || source_class_count < 3
             || source_class_count > limits.maximum_classes
         {

@@ -308,9 +308,10 @@ pub mod spatial {
 }
 
 /// Point-pattern structure descriptors at the Research tier: Morisita quadrat dispersion,
-/// ordinary kriging with leave-one-block-out checks, bond-orientational order, box-counting
-/// dimension with lacunarity of a declared mask, the Mapper graph of cell features and the
-/// Landy–Szalay two-point correlation, and the structure factor with hyperuniformity indices.
+/// ordinary kriging with leave-one-block-out checks, bond-orientational order, nematic
+/// orientation, box-counting dimension with lacunarity of a declared mask, the Mapper graph of
+/// cell features, the Landy–Szalay two-point correlation, and the structure factor with
+/// hyperuniformity indices.
 pub mod structure {
     pub use crate::structure_descriptors::bond_order::{
         bond_orientational_order_from_json, BondOrientationalOrderResult, CellOrder, NeighborRule,

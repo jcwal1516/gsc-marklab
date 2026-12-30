@@ -9,13 +9,13 @@ use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
 
 use super::arbitrary_window_ipp::{
-    ArbitraryWindowInputArgs, ArbitraryWindowLimitArgs, ArbitraryWindowPriorArgs,
+    ArbitraryWindowInputArgs, ArbitraryWindowLimitArgs, ArbitraryWindowPriorArgs, DrawNodeWorkArgs,
 };
 use super::arbitrary_window_ipp_fit::{execute, prepare, Parameters};
 use super::cross_backend::{fit_scenarios, scale_scenarios, total_work, HALF_TO_DOUBLE};
 use super::publish_json;
 use super::CliError;
-use super::PosteriorSamplingArgs;
+use super::NutsArgs;
 
 const LABEL: &str = "arbitrary-window IPP";
 
@@ -26,12 +26,11 @@ pub(crate) struct SensitivityArguments {
     #[command(flatten)]
     priors: ArbitraryWindowPriorArgs,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    nuts: NutsArgs,
     #[command(flatten)]
     limits: ArbitraryWindowLimitArgs,
-    /// Upper bound on draw node work.
-    #[arg(long)]
-    maximum_draw_node_work: u64,
+    #[command(flatten)]
+    draw_work: DrawNodeWorkArgs,
     /// Smallest standardized posterior change considered material.
     #[arg(long)]
     material_standardized_shift: f64,
@@ -63,7 +62,7 @@ pub(super) fn run(arguments: SensitivityArguments) -> Result<(), CliError> {
         arguments.priors,
         arguments.nuts.spec(),
         &arguments.limits,
-        arguments.maximum_draw_node_work,
+        arguments.draw_work.maximum_draw_node_work,
         arguments.timeout_seconds,
     );
     let scenarios = scale_scenarios(

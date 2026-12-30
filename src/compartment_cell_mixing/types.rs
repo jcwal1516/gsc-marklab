@@ -30,7 +30,7 @@ impl CompartmentCellMixingConfig {
         radius_um: f64,
         limits: CompartmentCellMixingLimits,
     ) -> Result<Self, CompartmentCellMixingError> {
-        if !radius_um.is_finite() || radius_um <= 0.0 || !(radius_um * radius_um).is_finite() {
+        if !crate::spatial_config::valid_radius(radius_um) {
             return Err(CompartmentCellMixingError::InvalidConfig);
         }
         Ok(Self { radius_um, limits })

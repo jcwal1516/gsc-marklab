@@ -57,6 +57,62 @@ fn zero_spread_sign_flip_replicates_count_as_infinitely_extreme() {
 }
 
 #[test]
+fn sign_flips_that_tie_in_exact_arithmetic_count_in_both_tails() {
+    // Every flip keeps the sum of squares, so the statistic orders flips by their signed sum.
+    let tenths = [1, 2, 3, 4, -5, 6];
+    let baselines = [7.3, 1.1, 40.7, 2.9, 3.3, 0.6];
+    let records = tenths
+        .iter()
+        .zip(baselines)
+        .enumerate()
+        .flat_map(|(index, (difference, baseline))| {
+            let patient_id = format!("p-{index}");
+            [
+                PairedPatientEndpoint {
+                    patient_id: patient_id.clone(),
+                    condition: "A".into(),
+                    endpoint: baseline,
+                },
+                PairedPatientEndpoint {
+                    patient_id,
+                    condition: "B".into(),
+                    endpoint: baseline + *difference as f64 / 10.0,
+                },
+            ]
+        })
+        .collect::<Vec<_>>();
+    for alternative in [
+        PermutationAlternative::Less,
+        PermutationAlternative::Greater,
+        PermutationAlternative::TwoSided,
+    ] {
+        let spec = PairedPatientPermutationSpec {
+            condition_a: "A".into(),
+            condition_b: "B".into(),
+            permutations: 999,
+            seed: 23,
+            alternative,
+        };
+        let null = (0..spec.permutations).map(|replicate| {
+            let signs = random_signs(spec.seed, NAMESPACE, replicate, tenths.len());
+            let sum = tenths
+                .iter()
+                .zip(signs)
+                .map(|(difference, sign)| difference * sign as i128)
+                .sum();
+            (sum, 1)
+        });
+        assert_eq!(
+            paired_patient_permutation_test(&records, &spec)
+                .expect("paired result")
+                .p_value,
+            Tails::count_exact((tenths.iter().sum(), 1), null).p_value(alternative),
+            "{alternative:?}"
+        );
+    }
+}
+
+#[test]
 fn paired_sign_flip_matches_a_slow_reference() {
     let differences = [2.0, 3.0, 4.0, 5.0];
     let records = paired_records(&differences);

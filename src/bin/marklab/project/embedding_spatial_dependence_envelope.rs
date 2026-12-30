@@ -16,7 +16,7 @@ use super::{
     bayes,
     durable::{self, Codec, NodeContract, Source, SourceNode},
     kernel_mark_correlation::validate_bins,
-    result_check::{invalid, positive_unit_interval},
+    result_check::{invalid, is_permutation_p_value, positive_unit_interval},
     CliError,
 };
 use crate::cli_error::memory_budget;
@@ -304,17 +304,12 @@ impl EmbeddingSpatialEnvelope {
             || output.pair_visits > self.analysis.maximum_pair_visits
             || self.requirements.work.component_operations > 250_000_000
             || output.curve.len() != self.analysis.bins.len()
-            || !positive_unit_interval(output.p_global)
             || !positive_unit_interval(output.erl_depth)
             || !positive_unit_interval(output.critical_depth)
         {
             return Err(invalid("decoded embedding envelope identity differs"));
         }
-        let scaled_p = output.p_global * (f64::from(output.permutations) + 1.0);
-        if !scaled_p.is_finite()
-            || scaled_p < 1.0 - 1e-9
-            || (scaled_p - scaled_p.round()).abs() > 1e-9
-        {
+        if !is_permutation_p_value(output.p_global, output.permutations as usize) {
             return Err(invalid("decoded embedding envelope global p-value differs"));
         }
         for (index, ((row, bin), expected_count)) in output

@@ -2,6 +2,7 @@ use super::composition::PathologyCompositionResult;
 use super::scan::PathologyScanResult;
 use super::spatial::PathologySpatialStudyResult;
 use crate::output::quoted_csv_field as csv;
+use crate::pathology_maps::svg_path;
 use crate::{output::OutputTransaction, Result};
 use serde::Serialize;
 use std::path::Path;
@@ -252,33 +253,9 @@ pub fn publish_pathology_scan(result: &PathologyScanResult, output: &Path) -> Re
         let [xmin, ymin, xmax, ymax] = s.bounds_um;
         let scale = (740.0 / (xmax - xmin)).min(420.0 / (ymax - ymin));
         let mut svg=format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1000 600\"><rect width=\"1000\" height=\"600\" fill=\"white\"/><g font-family=\"sans-serif\"><text x=\"30\" y=\"35\" font-size=\"22\">Binary enrichment scan — {}</text><text x=\"30\" y=\"65\">Complete-search p={}; across-slide p={}; {} eligible disks</text><text x=\"30\" y=\"90\">Positive: red; other eligible: gray; winning disk ∩ observation window: blue</text></g><g transform=\"translate(30 120) scale({scale}) translate({} {})\">",xml(&s.slide_id),probability(s.p_global),probability(s.slide_family_p),s.candidate_count,-xmin,-ymin);
-        let shape = |geometry: &serde_json::Value, fill: &str, stroke: &str| {
-            let mut path = String::new();
-            let geometry = geometry.get("geometry").unwrap_or(geometry);
-            if let Some(polygons) = geometry["coordinates"].as_array() {
-                for polygon in polygons {
-                    if let Some(rings) = polygon.as_array() {
-                        for ring in rings {
-                            if let Some(points) = ring.as_array() {
-                                for (i, p) in points.iter().enumerate() {
-                                    path.push_str(&format!(
-                                        "{}{} {} ",
-                                        if i == 0 { 'M' } else { 'L' },
-                                        p[0],
-                                        p[1]
-                                    ));
-                                }
-                                path.push('Z');
-                            }
-                        }
-                    }
-                }
-            }
-            format!("<path d=\"{path}\" fill=\"{fill}\" fill-rule=\"evenodd\" stroke=\"{stroke}\" stroke-width=\"{}\"/>",1.0/scale)
-        };
-        svg.push_str(&shape(&s.window, "#f6f5f1", "#444"));
+        svg_path(&mut svg, &s.window, "#f6f5f1", "#444", 1.0 / scale);
         if let Some(w) = &s.winner {
-            svg.push_str(&shape(&w.geometry, "#b6dcef", "#1677a5"));
+            svg_path(&mut svg, &w.geometry, "#b6dcef", "#1677a5", 1.0 / scale);
         }
         let radius = 2.5 / scale;
         for cell in &s.cells {

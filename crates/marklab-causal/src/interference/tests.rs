@@ -80,6 +80,55 @@ fn unit(id: &str, cluster: &str, treatment: bool) -> CausalUnit {
 }
 
 #[test]
+fn assignments_that_tie_in_exact_arithmetic_count_as_extreme() {
+    // One treated unit per pair, so the statistic is a third of a signed sum of the within-pair
+    // outcome differences. These are tenths, so three times the statistic is a whole tenth.
+    let mut spec = spec(false);
+    let pair = spec.units.clone();
+    spec.units = [("a", 0.2, 0.6), ("b", 0.5, 0.6), ("c", 0.5, 0.1)]
+        .into_iter()
+        .flat_map(|(cluster, treated, control)| {
+            let mut units = pair[..2].to_vec();
+            for (unit, (suffix, outcome)) in units.iter_mut().zip([("1", treated), ("2", control)])
+            {
+                unit.unit_id = format!("{cluster}{suffix}");
+                unit.cluster_id = cluster.into();
+                unit.outcome = outcome;
+            }
+            units
+        })
+        .collect();
+    spec.graph_edges.push(InterferenceEdge {
+        left_unit: "c1".into(),
+        right_unit: "c2".into(),
+    });
+    spec.cluster_assignments.push(ClusterAssignment {
+        cluster_id: "c".into(),
+        treated_units: 1,
+    });
+    spec.permutations = 999;
+    spec.maximum_assignment_states = 8;
+    spec.maximum_unit_assignment_evaluations = 100_000;
+    let test = randomized_binary_interference(spec)
+        .unwrap()
+        .randomization_test;
+    let signed_tenths = |statistic: f64| {
+        let tenths = (statistic * 30.0).round();
+        assert!((statistic * 30.0 - tenths).abs() < 1e-9);
+        tenths as i64
+    };
+    let observed = signed_tenths(test.observed);
+    assert_eq!(observed, -1);
+    assert_eq!(
+        test.extreme_permutations,
+        test.null_values
+            .iter()
+            .filter(|value| signed_tenths(**value).abs() >= observed.abs())
+            .count()
+    );
+}
+
+#[test]
 fn identifiers_follow_the_shared_rule_and_padded_references_are_rejected() {
     let long = "a".repeat(255);
     let mut accepted = spec(false);

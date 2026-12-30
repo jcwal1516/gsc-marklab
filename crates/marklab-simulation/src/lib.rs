@@ -457,6 +457,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_diffusion_step_divides_by_the_squared_spacing_and_keeps_mass() {
+        // D dt / h^2 = 0.1. The reflecting boundary node covers half a cell, so it loses twice that.
+        let mut density = [1.0, 0.0, 0.0];
+        diffusion_step(&mut density, 0.25, 0.5, 0.1).expect("diffusion step");
+        for (actual, expected) in density.into_iter().zip([0.8, 0.1, 0.0]) {
+            assert!((actual - expected).abs() < 1e-15, "{actual} != {expected}");
+        }
+        assert!((trapezoidal_mass(&density, 0.5) - 0.25).abs() < 1e-15);
+    }
+
+    #[test]
     fn uniform_logistic_growth_matches_the_closed_form() {
         let result = simulate_growth_front(GrowthFrontSpec {
             initial: [0.0, 1.0, 2.0]

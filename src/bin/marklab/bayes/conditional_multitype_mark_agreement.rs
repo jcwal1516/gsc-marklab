@@ -6,7 +6,7 @@ use super::conditional_multitype_mark::{
     self, Args as FitArgs, ConditionalMarkLimitArgs, ConditionalMarkModelArgs,
 };
 use super::numpyro_replay::{self, check_tree_depths, MarkThresholdArgs};
-use super::{publish_json, CliError, PosteriorSamplingArgs};
+use super::{publish_json, CliError, NutsArgs};
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
@@ -16,7 +16,7 @@ pub(crate) struct Args {
     #[command(flatten)]
     model: ConditionalMarkModelArgs,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    nuts: NutsArgs,
     #[command(flatten)]
     limits: ConditionalMarkLimitArgs,
     /// Upper bound on working bytes.

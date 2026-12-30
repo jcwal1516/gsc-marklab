@@ -1,4 +1,4 @@
-use super::{file_metadata::validate_metadata_tree, pages::validate_pages, *};
+use super::{pages::validate_pages_profile, *};
 
 pub(in crate::columnar::parquet::row_link) fn preflight_cell_embedding_row_link_parquet_reader<
     R: Read + Seek + ?Sized,
@@ -56,24 +56,35 @@ pub(in crate::columnar::parquet::row_link) fn prepare_cell_embedding_row_link_pa
         budgets,
     )?;
     let mut retained = raw_retained;
-    validate_metadata_tree(
-        footer_start,
+    let expected_rows = row_link.entries().len();
+    validate_row_counts(&raw, expected_rows)?;
+    validate_schema::<CellEmbeddingRowLinkEntry>(&raw.schema, ROOT_NAME)?;
+    validate_application_metadata(
         &raw,
-        expected,
-        row_link,
+        &row_link_metadata(row_link, SpatialPhysicalEncoding::Parquet),
+    )?;
+    validate_cell_row_groups(
+        &raw,
+        footer_start,
+        expected_rows,
         budgets,
-        |start, end, column_index, group_start_row, rows, row_link| {
+        |column_index, rows, column| {
+            let (expected_type, expected_path) =
+                column_profile::<CellEmbeddingRowLinkEntry>(column_index)?;
+            Ok(column.type_ == expected_type
+                && column.path_in_schema == [expected_path]
+                && usize::try_from(column.num_values).ok() == Some(rows))
+        },
+        |start, end, column_index, group_start_row, rows| {
             let chunk =
                 read_column_chunk(reader, start, end, raw_retained, &mut retained, budgets)?;
-            validate_pages(
+            validate_pages_profile(
                 &chunk,
-                start,
-                start,
-                end,
                 column_index,
                 group_start_row,
                 rows,
-                row_link,
+                Some(row_link),
+                None,
             )
         },
     )?;

@@ -1,4 +1,4 @@
-use std::{fs, path::Path};
+use std::path::Path;
 
 use serde::Serialize;
 
@@ -13,7 +13,10 @@ use crate::{
     registration::transform::Transform2D,
 };
 
-use super::{AnalysisResult, MultimodalResult, OutputManifest, OutputWriter, ResultDocument};
+use super::{
+    artifact_io::write_json, AnalysisResult, MultimodalResult, OutputManifest, OutputWriter,
+    ResultDocument,
+};
 
 impl OutputWriter {
     pub fn write_multimodal_run(
@@ -40,8 +43,8 @@ impl OutputWriter {
                 &registration_residuals,
                 &extrapolation,
             )?;
-            write_pretty_json(
-                &staging.join("null_model_sensitivity.json"),
+            write_json(
+                staging.join("null_model_sensitivity.json"),
                 &null_model_sensitivity,
             )?;
             write_multimodal_csv_sidecars(staging, result, &null_model_sensitivity)
@@ -55,10 +58,10 @@ fn write_registration_qc_sidecars(
     residuals: &[RegistrationResidual],
     extrapolation: &RegistrationExtrapolation,
 ) -> Result<()> {
-    write_pretty_json(&out.join("registration_residuals.json"), residuals)?;
+    write_json(out.join("registration_residuals.json"), residuals)?;
     write_csv_records(&out.join("registration_residuals.csv"), residuals)?;
-    write_pretty_json(
-        &out.join("registration_transform.json"),
+    write_json(
+        out.join("registration_transform.json"),
         &serde_json::json!({
             "transform_type": transform.transform_type,
             "matrix": [
@@ -71,7 +74,7 @@ fn write_registration_qc_sidecars(
         &out.join("registration_extrapolation.csv"),
         &extrapolation.cell_flags,
     )?;
-    write_pretty_json(&out.join("registration_extrapolation.json"), extrapolation)?;
+    write_json(out.join("registration_extrapolation.json"), extrapolation)?;
     Ok(())
 }
 
@@ -168,16 +171,6 @@ fn fused_cell_export_row<'a>(
         case_id: &result.case_id,
         protein: &result.protein,
     }
-}
-
-fn write_pretty_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
-    validate_serializable_finite(value).map_err(|error| {
-        MarklabError::Compute(format!(
-            "output artifact contains invalid floating-point data: {error}"
-        ))
-    })?;
-    fs::write(path, serde_json::to_string_pretty(value)?)?;
-    Ok(())
 }
 
 fn write_csv_records<T: Serialize>(path: &Path, records: &[T]) -> Result<()> {

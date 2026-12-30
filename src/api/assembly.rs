@@ -1,12 +1,13 @@
 use crate::{
     api::{
         components::{component_results_for, ComponentAnalysisPlan},
-        finite_option,
+        finite_option, max_scale_um,
         qc_pipeline::{
             qc_summary, ConfoundingConclusion, SpectrumInference, SpectrumNullSensitivity,
         },
     },
     config::AnalysisConfig,
+    data::Pattern,
     errors::{MarklabError, Result},
     output::{
         AnalysisSection, AnalysisStatus, AnisotropySummary, DiagnosticsResult, FunctionalSummary,
@@ -18,8 +19,6 @@ use crate::{
     },
     spectra::{anisotropy::PermutationAnisotropy, structure_factor::PermutationWhitenedSpectrum},
 };
-
-use super::context::MarkedAnalysisContext;
 
 pub(super) struct Inputs {
     pub(super) configured_strata: Option<Vec<u32>>,
@@ -50,11 +49,9 @@ struct SpectrumAssembly {
 
 pub(super) fn assemble(
     config: &AnalysisConfig,
-    context: &MarkedAnalysisContext<'_>,
+    pattern: &Pattern,
     inputs: Inputs,
 ) -> Result<MarkedPatternResult> {
-    let pattern = context.pattern();
-    let geometry = context.geometry();
     let Inputs {
         configured_strata,
         status,
@@ -78,7 +75,7 @@ pub(super) fn assemble(
 
     let spectrum_assembly = assemble_spectrum(
         config,
-        geometry.analysis_effective_length_um,
+        max_scale_um(config, pattern),
         spectrum.as_ref(),
         spectrum_null_sensitivity,
         spectrum_unavailable_reason,
@@ -92,13 +89,13 @@ pub(super) fn assemble(
         mark_label: config.analysis.mark_label.clone(),
         status,
         status_flags,
-        n_cells: context.n_cells(),
-        n_marked: context.n_marked(),
-        p_hat: context.prevalence(),
+        n_cells: pattern.len(),
+        n_marked: pattern.n_marked(),
+        p_hat: pattern.p_hat(),
         window: WindowSummary {
-            area_um2: geometry.area_um2,
-            analysis_effective_length_um: geometry.analysis_effective_length_um,
-            d_nn_mean_um: geometry.mean_nearest_neighbor_um,
+            area_um2: pattern.window.area_um2,
+            analysis_effective_length_um: pattern.effective_length_um().unwrap_or(0.0),
+            d_nn_mean_um: pattern.window.d_nn_mean_um,
         },
         qc: qc_summary(pattern),
         primary_endpoint: spectrum_assembly.primary_endpoint,
@@ -148,7 +145,7 @@ pub(super) fn assemble(
 
 fn assemble_spectrum(
     config: &AnalysisConfig,
-    analysis_effective_length_um: f64,
+    max_interpretable_scale_um: f64,
     spectrum: Option<&PermutationWhitenedSpectrum>,
     sensitivity: Option<SpectrumNullSensitivity>,
     unavailable_reason: Option<String>,
@@ -234,12 +231,7 @@ fn assemble_spectrum(
         },
         |value| {
             AnalysisSection::available(SpectrumSummary {
-                max_interpretable_scale_um:
-                    crate::geom::length_scales::maximum_interpretable_scale_um(
-                        analysis_effective_length_um,
-                        config.validation.largest_interpretable_scale_fraction,
-                    )
-                    .unwrap_or(0.0),
+                max_interpretable_scale_um,
                 k_min,
                 k_max,
                 n_k_modes,

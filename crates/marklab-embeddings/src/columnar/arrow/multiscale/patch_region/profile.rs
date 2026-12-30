@@ -3,12 +3,14 @@ use crate::{
         arrow::columns,
         logical::arrow_fields,
         multiscale::{patch_region_metadata, validate_patch_region_domain},
-        ArrowIpcFailure, ColumnarError,
+        ColumnarError,
     },
     multiscale::physical::{SpatialArtifactRole, SpatialPhysicalEncoding},
     PatchRegionDeclaration, PatchRegionLink,
 };
 use arrow::datatypes::Schema;
+
+pub(super) use crate::columnar::arrow::profile::arrow_failure;
 
 pub(super) fn schema(link: &PatchRegionLink) -> Result<Schema, ColumnarError> {
     validate_patch_region_domain(link)?;
@@ -32,8 +34,4 @@ fn metadata(link: &PatchRegionLink) -> [(String, String); 13] {
 
 pub(super) fn role() -> SpatialArtifactRole {
     SpatialArtifactRole::PatchRegion
-}
-
-pub(super) fn arrow_failure(reason: ArrowIpcFailure) -> ColumnarError {
-    ColumnarError::Arrow { reason }
 }

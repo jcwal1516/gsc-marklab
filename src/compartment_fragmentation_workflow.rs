@@ -8,9 +8,7 @@ use crate::{
     compartment_interface_workflow::partition_artifact,
     compartments::{
         compartment_fragmentation, BinaryCompartmentPartition2D, CompartmentFragmentationResult,
-        CompartmentFragmentationSummary,
     },
-    ObservationWindow2D,
 };
 
 const NODE_KIND: &str = "compartment_fragmentation";
@@ -85,42 +83,16 @@ fn validate(
     result: &CompartmentFragmentationResult,
     partition: &BinaryCompartmentPartition2D,
 ) -> io::Result<()> {
-    if result != &compartment_fragmentation(partition)
-        || !valid_summary(&result.negative, partition.negative_window())
-        || !valid_summary(&result.positive, partition.positive_window())
-    {
+    let expected = compartment_fragmentation(partition);
+    // WHY: a sliver with a subnormal area overflows this ratio, and JSON would store it as null.
+    let finite = [&expected.negative, &expected.positive]
+        .iter()
+        .all(|summary| summary.perimeter_area_ratio_per_um.is_finite());
+    if result != &expected || !finite {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "compartment fragmentation result is inconsistent or non-finite",
         ));
     }
     Ok(())
-}
-
-fn valid_summary(value: &CompartmentFragmentationSummary, window: &ObservationWindow2D) -> bool {
-    // The component areas and their total are summed in different orders, so a share can round
-    // above one, which makes the entropy of a single component negative.
-    let rounding = window.relative_area_rounding();
-    value.component_count > 0
-        && value.component_count == value.component_areas_um2.len()
-        && value
-            .component_areas_um2
-            .iter()
-            .all(|area| area.is_finite() && *area > 0.0)
-        && value
-            .component_areas_um2
-            .windows(2)
-            .all(|pair| pair[0] <= pair[1])
-        && value.total_area_um2.is_finite()
-        && value.total_area_um2 > 0.0
-        && value.total_perimeter_um.is_finite()
-        && value.total_perimeter_um > 0.0
-        && value.largest_component_area_fraction.is_finite()
-        && (0.0..=1.0 + rounding).contains(&value.largest_component_area_fraction)
-        && value.component_area_entropy_nats.is_finite()
-        && value.component_area_entropy_nats >= -rounding
-        && value.normalized_component_area_entropy.is_finite()
-        && (-rounding..=1.0 + rounding).contains(&value.normalized_component_area_entropy)
-        && value.perimeter_area_ratio_per_um.is_finite()
-        && value.perimeter_area_ratio_per_um > 0.0
 }

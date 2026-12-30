@@ -20,7 +20,7 @@ use super::replicated_arbitrary_window_lgcp_fit::{
 };
 use super::worker_identity;
 use super::CliError;
-use super::PosteriorSamplingArgs;
+use super::NutsArgs;
 use marklab_bayes::backend_versions::PYMC_VERSION;
 use marklab_core::backend::is_sha256 as is_digest;
 use marklab_core::backend::ClaimStatus;
@@ -67,7 +67,7 @@ pub(crate) struct MultitypeLgcpLimitArgs {
     /// Upper bound on total events.
     #[arg(long)]
     pub(crate) maximum_total_events: u64,
-    /// Upper bound on draw node type work.
+    /// Upper bound on chains × draws per chain × node-by-type rows.
     #[arg(long)]
     pub(crate) maximum_draw_node_type_work: u64,
 }
@@ -84,7 +84,7 @@ pub(crate) struct Args {
     #[command(flatten)]
     pub(crate) field: LgcpFieldArgs,
     #[command(flatten)]
-    pub(crate) nuts: PosteriorSamplingArgs,
+    pub(crate) nuts: NutsArgs,
     #[command(flatten)]
     pub(crate) limits: MultitypeLgcpLimitArgs,
     /// Maximum worker execution time in seconds.

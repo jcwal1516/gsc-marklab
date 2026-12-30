@@ -1,11 +1,6 @@
 use std::{fs::File, io::Write, path::Path};
 
-use crate::{
-    exclusive_file_output::{self, ExclusiveFileError},
-    output::publish_exclusive_file,
-    workflow::CacheStatus,
-    MarklabError, Result,
-};
+use crate::{output::publish_exclusive_file, workflow::CacheStatus, MarklabError, Result};
 
 pub(super) fn write_new_file(path: &Path, bytes: &[u8]) -> Result<()> {
     publish_new_file(path, |file| {
@@ -19,19 +14,7 @@ pub(super) fn publish_new_file(
     path: &Path,
     write: impl FnOnce(&mut File) -> Result<()>,
 ) -> Result<()> {
-    exclusive_file_output::publish_exclusive_file(path, "file-output", true, write).map_err(
-        |error| match error {
-            ExclusiveFileError::OutputExists => {
-                MarklabError::Validation(format!("output already exists: {}", path.display()))
-            }
-            ExclusiveFileError::OutputMustNameFile => MarklabError::Validation(format!(
-                "output path must name a file: {}",
-                path.display()
-            )),
-            ExclusiveFileError::Io { path, source } => MarklabError::io(path, source),
-            ExclusiveFileError::Write(error) => error,
-        },
-    )
+    publish_exclusive_file(path, "file-output", true, write)
 }
 
 pub(super) fn write_output(

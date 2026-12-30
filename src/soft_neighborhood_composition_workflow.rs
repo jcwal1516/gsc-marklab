@@ -9,11 +9,11 @@ use serde::Serialize;
 use crate::{
     marks::{
         DeclaredScalarPatternInput, ScalarMarkId, SoftNeighborhoodCompositionConfig,
-        SoftNeighborhoodCompositionResult,
+        SoftNeighborhoodCompositionResult, SoftNeighborhoodCompositionRow,
     },
     soft_neighborhood_composition::configuration_digest,
     soft_simplex_workflow::{SoftSimplexAnalysis, SoftSimplexEstimator},
-    ObservationWindow2D,
+    CellId, ObservationWindow2D,
 };
 
 const NODE_KIND: &str = "soft_neighborhood_composition";
@@ -133,7 +133,6 @@ fn validate(
         || result.class_ids != levels
         || result.configuration_digest != expected_digest.to_string()
         || !marklab_core::backend::is_sha256(&result.graph_digest)
-        || result.rows.len() != input.pattern().len()
         || result.directed_pair_visits > config.limits().maximum_pair_visits
         || result.estimated_storage_bytes > config.limits().maximum_retained_bytes
         || result.limits != config.limits()
@@ -142,42 +141,55 @@ fn validate(
             "soft neighborhood result does not match its request",
         ));
     }
-    let mut visits = 0_usize;
-    let mut zeros = 0_usize;
-    for (row, value) in result.rows.iter().enumerate() {
-        visits = visits
-            .checked_add(value.neighbor_count)
-            .ok_or_else(|| invalid("soft neighborhood visit count overflow"))?;
-        if value.neighbor_count == 0 {
-            zeros = zeros
-                .checked_add(1)
-                .ok_or_else(|| invalid("soft neighborhood zero count overflow"))?;
-        }
-        if value.row != row
-            || value.cell_id != input.cell_ids()[row].as_str()
-            || value.mean_neighbor_probabilities.is_some() != (value.neighbor_count > 0)
-            || value
-                .mean_neighbor_probabilities
-                .as_ref()
-                .is_some_and(|values| !valid_probability_vector(values, levels.len()))
-        {
-            return Err(invalid("soft neighborhood row is inconsistent"));
-        }
-    }
-    if visits != result.directed_pair_visits
-        || zeros != result.zero_neighbor_cell_count
-        || result.mean_neighbor_class_mass.is_some() != (visits > 0)
-        || result
-            .mean_neighbor_class_mass
-            .as_ref()
-            .is_some_and(|values| !valid_probability_vector(values, levels.len()))
-    {
-        return Err(invalid("soft neighborhood aggregate is inconsistent"));
+    if !neighborhood_rows_match(
+        &result.rows,
+        result.directed_pair_visits,
+        result.zero_neighbor_cell_count,
+        result.mean_neighbor_class_mass.as_deref(),
+        input.cell_ids(),
+        levels.len(),
+    ) {
+        return Err(invalid("soft neighborhood rows or totals are inconsistent"));
     }
     Ok(())
 }
 
-pub(crate) fn valid_probability_vector(values: &[f64], classes: usize) -> bool {
+/// Whether the rows cover `cell_ids` in order with valid class means, and add up to the totals
+/// reported beside them.
+pub(crate) fn neighborhood_rows_match(
+    rows: &[SoftNeighborhoodCompositionRow],
+    directed_pair_visits: usize,
+    zero_neighbor_cell_count: usize,
+    mean_neighbor_class_mass: Option<&[f64]>,
+    cell_ids: &[CellId],
+    classes: usize,
+) -> bool {
+    let mean_matches = |mean: Option<&[f64]>, neighbors: usize| {
+        mean.is_some() == (neighbors > 0)
+            && mean.is_none_or(|values| valid_probability_vector(values, classes))
+    };
+    let visits = rows
+        .iter()
+        .try_fold(0_usize, |total, row| total.checked_add(row.neighbor_count));
+    rows.len() == cell_ids.len()
+        && rows
+            .iter()
+            .zip(cell_ids)
+            .enumerate()
+            .all(|(index, (row, cell_id))| {
+                row.row == index
+                    && row.cell_id == cell_id.as_str()
+                    && mean_matches(
+                        row.mean_neighbor_probabilities.as_deref(),
+                        row.neighbor_count,
+                    )
+            })
+        && visits == Some(directed_pair_visits)
+        && rows.iter().filter(|row| row.neighbor_count == 0).count() == zero_neighbor_cell_count
+        && mean_matches(mean_neighbor_class_mass, directed_pair_visits)
+}
+
+fn valid_probability_vector(values: &[f64], classes: usize) -> bool {
     values.len() == classes
         && values.iter().all(|value| unit_interval(*value))
         && (values.iter().sum::<f64>() - 1.0).abs() <= 1e-5

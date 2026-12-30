@@ -156,7 +156,16 @@ pub struct AgentCompetitionResult {
 pub fn simulate_agent_competition(
     spec: AgentCompetitionSpec,
 ) -> Result<AgentCompetitionResult, SimulationError> {
-    validate(&spec)?;
+    continue_agent_competition(spec, &mut 1)
+}
+
+/// Simulate from a population that may hold earlier births, numbering new ones from
+/// `next_birth_id` and advancing it.
+pub(crate) fn continue_agent_competition(
+    spec: AgentCompetitionSpec,
+    next_birth_id: &mut u64,
+) -> Result<AgentCompetitionResult, SimulationError> {
+    validate(&spec, *next_birth_id == 1)?;
     let initial_agent_count = spec.agents.len() as u32;
     let mut agents = spec.agents.clone();
     let mut rng = ChaCha20Rng::seed_from_u64(spec.seed);
@@ -166,7 +175,6 @@ pub fn simulate_agent_competition(
     let mut maximum_agents_observed = agents.len() as u32;
     let mut event_counts = AgentCompetitionEventCounts::default();
     let mut event_log = Vec::new();
-    let mut next_birth_id = 1_u64;
     let termination = loop {
         if agents.is_empty() {
             break "all_agents_removed";
@@ -205,7 +213,7 @@ pub fn simulate_agent_competition(
             event,
             &spec,
             &mut rng,
-            &mut next_birth_id,
+            next_birth_id,
         )?;
         event_counts.record(event);
         if event_log.len() < spec.retain_events as usize {
@@ -397,7 +405,7 @@ fn reflect(value: f64, minimum: f64, maximum: f64) -> f64 {
     }
 }
 
-fn validate(spec: &AgentCompetitionSpec) -> Result<(), SimulationError> {
+fn validate(spec: &AgentCompetitionSpec, reserve_birth_ids: bool) -> Result<(), SimulationError> {
     let rates = [
         spec.species_a.birth_rate,
         spec.species_a.death_rate,
@@ -447,7 +455,7 @@ fn validate(spec: &AgentCompetitionSpec) -> Result<(), SimulationError> {
     }
     let mut ids = HashSet::new();
     if spec.agents.iter().any(|agent| {
-        agent.agent_id.starts_with("sim-")
+        (reserve_birth_ids && agent.agent_id.starts_with("sim-"))
             || !ids.insert(agent.agent_id.as_str())
             || !agent.x_um.is_finite()
             || !agent.y_um.is_finite()

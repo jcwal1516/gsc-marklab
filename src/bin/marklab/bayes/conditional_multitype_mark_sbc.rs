@@ -10,7 +10,7 @@ use super::conditional_multitype_mark::{
     self, Args as FitArgs, ConditionalMarkLimitArgs, ConditionalMarkModelArgs,
 };
 use super::cross_backend::{self, sbc_worker};
-use super::{CliError, PosteriorSamplingArgs};
+use super::{CliError, NutsArgs};
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
@@ -23,7 +23,7 @@ pub(crate) struct Args {
     #[arg(long)]
     replicates: u32,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    nuts: NutsArgs,
     #[command(flatten)]
     limits: ConditionalMarkLimitArgs,
     /// Upper bound on working bytes.

@@ -1,29 +1,22 @@
 use std::{
     io::{self, Write},
-    sync::Arc,
+    ops::Range,
 };
 
-use arrow::{
-    array::{ArrayRef, FixedSizeListBuilder, Float32Builder, StringBuilder},
-    datatypes::{DataType, Schema},
-    record_batch::RecordBatch,
-};
-use arrow_ipc::{
-    writer::{FileWriter, IpcWriteOptions},
-    MetadataVersion,
-};
+use arrow::{datatypes::Schema, record_batch::RecordBatch};
 use marklab_project::{ContentDigest, ContentDigestWriter};
 
 use crate::{CellEmbeddingTable, EmbeddingStatus};
 
 use super::{
     super::{
+        embedding_decoded_bytes, logical::build_embedding_batch,
         CellEmbeddingTablePhysicalBindings, ColumnarError, ColumnarWriteSummary,
         EmbeddingColumnarBudgets,
     },
+    physical::{enforce_writer_budgets, write_record_batches},
     profile::{
-        component_bytes, embedding_schema, enforce_decoded_budget, enforce_retained_budget,
-        enforce_row_group_budget, validate_shape, validity_bytes, ALIGNMENT, MAXIMUM_MESSAGE_BYTES,
+        embedding_schema, validate_shape, validity_bytes, ALIGNMENT, MAXIMUM_MESSAGE_BYTES,
         RECORD_BATCH_ROWS,
     },
 };
@@ -38,67 +31,26 @@ pub fn write_cell_embedding_table_arrow(
     let row_count = table.row_count();
     let dimension = table.dimension();
     validate_shape(row_count, dimension)?;
-    let decoded_bytes = estimate_writer_decoded_bytes(table, dimension)?;
-    enforce_decoded_budget(decoded_bytes, budgets)?;
-
+    let (identifier_bytes, status_bytes) =
+        text_bytes(table, 0..row_count, ColumnarError::ArrowWriter)?;
+    let decoded_bytes = embedding_decoded_bytes(
+        row_count,
+        dimension,
+        identifier_bytes,
+        status_bytes,
+        RECORD_BATCH_ROWS,
+    )?;
     let maximum_batch_bytes = estimate_writer_batch_bytes(table, dimension)?;
-    enforce_row_group_budget(maximum_batch_bytes, budgets)?;
-    let record_batch_count = row_count.div_ceil(RECORD_BATCH_ROWS);
-    let record_block_bytes = record_batch_count
-        .checked_mul(size_of::<arrow_ipc::Block>())
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let record_block_capacity_bytes = record_block_bytes
-        .checked_mul(2)
-        .and_then(|value| value.checked_add(size_of::<Vec<arrow_ipc::Block>>()))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let batch_peak_bytes = maximum_batch_bytes
-        .checked_mul(2)
-        .and_then(|value| value.checked_add(record_block_capacity_bytes))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let footer_builder_bytes = record_block_bytes
-        .checked_add(MAXIMUM_MESSAGE_BYTES)
-        .and_then(|value| value.checked_mul(2))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let footer_peak_bytes = record_block_capacity_bytes
-        .checked_add(footer_builder_bytes)
-        .and_then(|value| value.checked_add(MAXIMUM_MESSAGE_BYTES))
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let retained_bytes = batch_peak_bytes.max(footer_peak_bytes);
-    enforce_retained_budget(retained_bytes, budgets)?;
-
+    enforce_writer_budgets(row_count, decoded_bytes, maximum_batch_bytes, budgets)?;
     let schema = embedding_schema(dimension, bindings)?;
-    let options = IpcWriteOptions::try_new(ALIGNMENT, false, MetadataVersion::V5)
-        .map_err(|_| ColumnarError::ArrowWriter)?;
-    let mut sink = DigestingWriter::new(output, budgets.maximum_file_bytes());
-    let write_result = (|| {
-        let mut writer = FileWriter::try_new_with_options(&mut sink, &schema, options)
-            .map_err(|_| ColumnarError::ArrowWriter)?;
-        let mut start = 0_usize;
-        while start < row_count {
-            let end = start
-                .checked_add(RECORD_BATCH_ROWS)
-                .map(|value| value.min(row_count))
-                .ok_or(ColumnarError::SizeOverflow)?;
-            let batch = build_record_batch(table, &schema, start, end, dimension)?;
-            writer
-                .write(&batch)
-                .map_err(|_| ColumnarError::ArrowWriter)?;
-            start = end;
-        }
-        writer.finish().map_err(|_| ColumnarError::ArrowWriter)
-    })();
-    if let Some(observed) = sink.budget_exceeded() {
-        return Err(ColumnarError::FileByteBudgetExceeded {
-            observed,
-            maximum: budgets.maximum_file_bytes(),
-        });
-    }
-    write_result?;
-    let (content_digest, encoded_byte_len) = sink.finish();
+    let encoded =
+        write_record_batches(output, &schema, row_count, budgets, |schema, start, end| {
+            build_record_batch(table, schema, start, end, dimension)
+        })?;
     Ok(ColumnarWriteSummary::new(
-        content_digest,
-        encoded_byte_len,
-        u64::try_from(row_count).map_err(|_| ColumnarError::SizeOverflow)?,
+        encoded.content_digest,
+        encoded.encoded_byte_len,
+        encoded.row_count,
         dimension,
     ))
 }
@@ -110,58 +62,43 @@ pub(crate) fn build_record_batch(
     end: usize,
     dimension: u32,
 ) -> Result<RecordBatch, ColumnarError> {
-    let row_count = end.checked_sub(start).ok_or(ColumnarError::SizeOverflow)?;
-    let dimension_usize = usize::try_from(dimension).map_err(|_| ColumnarError::SizeOverflow)?;
-    let component_count = row_count
-        .checked_mul(dimension_usize)
+    let rows = (start..end).map(|index| {
+        table
+            .row(index)
+            .map(|row| (row.cell_id().as_str(), row.vector(), row.status()))
+            .map_err(|_| ColumnarError::ArrowWriter)
+    });
+    let status_bytes = rows
+        .len()
+        .checked_mul(EmbeddingStatus::ExtractionFailed.wire_name().len())
         .ok_or(ColumnarError::SizeOverflow)?;
-    let identifier_bytes = (start..end).try_fold(0_usize, |total, index| {
-        let row = table.row(index).map_err(|_| ColumnarError::ArrowWriter)?;
-        total
-            .checked_add(row.cell_id().as_str().len())
-            .ok_or(ColumnarError::SizeOverflow)
-    })?;
-    let mut cells = StringBuilder::with_capacity(row_count, identifier_bytes);
-    let values = Float32Builder::with_capacity(component_count);
-    let list_field = match schema.field(1).data_type() {
-        DataType::FixedSizeList(field, length)
-            if *length == i32::try_from(dimension).map_err(|_| ColumnarError::SizeOverflow)? =>
-        {
-            Arc::clone(field)
-        }
-        _ => return Err(ColumnarError::ArrowWriter),
-    };
-    let mut embeddings = FixedSizeListBuilder::with_capacity(
-        values,
-        i32::try_from(dimension).map_err(|_| ColumnarError::SizeOverflow)?,
-        row_count,
+    build_embedding_batch(
+        schema,
+        dimension,
+        rows,
+        status_bytes,
+        ColumnarError::ArrowWriter,
     )
-    .with_field(list_field);
-    let mut statuses = StringBuilder::with_capacity(
-        row_count,
-        row_count
-            .checked_mul(EmbeddingStatus::ExtractionFailed.wire_name().len())
-            .ok_or(ColumnarError::SizeOverflow)?,
-    );
-    for index in start..end {
-        let row = table.row(index).map_err(|_| ColumnarError::ArrowWriter)?;
-        cells.append_value(row.cell_id().as_str());
-        if let Some(vector) = row.vector() {
-            embeddings.values().append_slice(vector);
-        } else {
-            for _ in 0..dimension_usize {
-                embeddings.values().append_value(0.0);
-            }
-        }
-        embeddings.append(true);
-        statuses.append_value(row.status().wire_name());
+}
+
+/// Identifier and status bytes of `rows`.
+pub(crate) fn text_bytes(
+    table: &CellEmbeddingTable,
+    rows: Range<usize>,
+    failure: ColumnarError,
+) -> Result<(usize, usize), ColumnarError> {
+    let mut identifiers = 0_usize;
+    let mut statuses = 0_usize;
+    for index in rows {
+        let row = table.row(index).map_err(|_| failure)?;
+        identifiers = identifiers
+            .checked_add(row.cell_id().as_str().len())
+            .ok_or(ColumnarError::SizeOverflow)?;
+        statuses = statuses
+            .checked_add(row.status().wire_name().len())
+            .ok_or(ColumnarError::SizeOverflow)?;
     }
-    let columns: Vec<ArrayRef> = vec![
-        Arc::new(cells.finish()),
-        Arc::new(embeddings.finish()),
-        Arc::new(statuses.finish()),
-    ];
-    RecordBatch::try_new(Arc::new(schema.clone()), columns).map_err(|_| ColumnarError::ArrowWriter)
+    Ok((identifiers, statuses))
 }
 
 pub(crate) fn validate_table_bindings(
@@ -180,24 +117,19 @@ pub(crate) fn validate_table_bindings(
     Ok(())
 }
 
-pub(crate) fn estimate_writer_batch_bytes(
+fn estimate_writer_batch_bytes(
     table: &CellEmbeddingTable,
     dimension: u32,
 ) -> Result<usize, ColumnarError> {
     let row_count = table.row_count().min(RECORD_BATCH_ROWS);
-    let mut identifier_bytes = 0_usize;
-    let mut current_identifier_bytes = 0_usize;
-    for index in 0..table.row_count() {
-        if index != 0 && index % RECORD_BATCH_ROWS == 0 {
-            identifier_bytes = identifier_bytes.max(current_identifier_bytes);
-            current_identifier_bytes = 0;
-        }
-        let row = table.row(index).map_err(|_| ColumnarError::ArrowWriter)?;
-        current_identifier_bytes = current_identifier_bytes
-            .checked_add(row.cell_id().as_str().len())
-            .ok_or(ColumnarError::SizeOverflow)?;
-    }
-    identifier_bytes = identifier_bytes.max(current_identifier_bytes);
+    let identifier_bytes =
+        (0..table.row_count())
+            .step_by(RECORD_BATCH_ROWS)
+            .try_fold(0_usize, |maximum, start| {
+                let end = table.row_count().min(start + RECORD_BATCH_ROWS);
+                text_bytes(table, start..end, ColumnarError::ArrowWriter)
+                    .map(|(identifiers, _)| maximum.max(identifiers))
+            })?;
     let component_bytes = row_count
         .checked_mul(usize::try_from(dimension).map_err(|_| ColumnarError::SizeOverflow)?)
         .and_then(|value| value.checked_mul(size_of::<f32>()))
@@ -224,60 +156,6 @@ pub(crate) fn estimate_writer_batch_bytes(
         .and_then(|value| value.checked_add(9 * (ALIGNMENT - 1)))
         .and_then(|value| value.checked_add(MAXIMUM_MESSAGE_BYTES))
         .ok_or(ColumnarError::SizeOverflow)
-}
-
-pub(crate) fn estimate_writer_decoded_bytes(
-    table: &CellEmbeddingTable,
-    dimension: u32,
-) -> Result<u64, ColumnarError> {
-    let dimension_usize = usize::try_from(dimension).map_err(|_| ColumnarError::SizeOverflow)?;
-    let mut required = 0_u64;
-    let mut start = 0_usize;
-    while start < table.row_count() {
-        let end = start
-            .checked_add(RECORD_BATCH_ROWS)
-            .map(|value| value.min(table.row_count()))
-            .ok_or(ColumnarError::SizeOverflow)?;
-        let rows = end.checked_sub(start).ok_or(ColumnarError::SizeOverflow)?;
-        let element_count = rows
-            .checked_mul(dimension_usize)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        let string_bytes = (start..end).try_fold(0_u64, |total, index| {
-            let row = table.row(index).map_err(|_| ColumnarError::ArrowWriter)?;
-            let cell_bytes = u64::try_from(row.cell_id().as_str().len())
-                .map_err(|_| ColumnarError::SizeOverflow)?;
-            let status_bytes = u64::try_from(row.status().wire_name().len())
-                .map_err(|_| ColumnarError::SizeOverflow)?;
-            total
-                .checked_add(cell_bytes)
-                .and_then(|value| value.checked_add(status_bytes))
-                .ok_or(ColumnarError::SizeOverflow)
-        })?;
-        let offset_bytes = rows
-            .checked_add(1)
-            .and_then(|value| value.checked_mul(size_of::<i32>()))
-            .and_then(|value| value.checked_mul(2))
-            .ok_or(ColumnarError::SizeOverflow)?;
-        let row_validity_bytes = validity_bytes(rows)?;
-        let element_validity_bytes = validity_bytes(element_count)?;
-        let validity_buffer_bytes = row_validity_bytes
-            .checked_mul(3)
-            .and_then(|value| value.checked_add(element_validity_bytes))
-            .ok_or(ColumnarError::SizeOverflow)?;
-        let offset_bytes = u64::try_from(offset_bytes).map_err(|_| ColumnarError::SizeOverflow)?;
-        let validity_buffer_bytes =
-            u64::try_from(validity_buffer_bytes).map_err(|_| ColumnarError::SizeOverflow)?;
-        let batch_required = component_bytes(rows, dimension)?
-            .checked_add(string_bytes)
-            .and_then(|value| value.checked_add(offset_bytes))
-            .and_then(|value| value.checked_add(validity_buffer_bytes))
-            .ok_or(ColumnarError::SizeOverflow)?;
-        required = required
-            .checked_add(batch_required)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        start = end;
-    }
-    Ok(required)
 }
 
 pub(super) struct DigestingWriter<'a> {

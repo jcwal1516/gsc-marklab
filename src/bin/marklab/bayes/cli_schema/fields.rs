@@ -505,42 +505,42 @@ pub(crate) struct Bym2FitArgs {
 pub(crate) struct SpatialVaryingCoefficientArgs {
     /// CSV with coordinate_id, x_um, y and the two named predictor columns, in that order.
     #[arg(long)]
-    pub(in crate::bayes) input: PathBuf,
+    pub(crate) input: PathBuf,
     /// Predictor assigned a spatially constant regression coefficient.
     #[arg(long)]
-    pub(in crate::bayes) global_predictor_name: String,
+    pub(crate) global_predictor_name: String,
     /// Predictor whose regression coefficient varies over space.
     #[arg(long)]
-    pub(in crate::bayes) spatial_predictor_name: String,
+    pub(crate) spatial_predictor_name: String,
     /// Prior mean for intercept.
     #[arg(long, allow_hyphen_values = true)]
-    pub(in crate::bayes) intercept_prior_mean: f64,
+    pub(crate) intercept_prior_mean: f64,
     /// Prior scale for intercept.
     #[arg(long)]
-    pub(in crate::bayes) intercept_prior_sd: f64,
+    pub(crate) intercept_prior_sd: f64,
     /// Prior scale for coefficient.
     #[arg(long)]
-    pub(in crate::bayes) coefficient_prior_sd: f64,
+    pub(crate) coefficient_prior_sd: f64,
     /// Prior scale for amplitude.
     #[arg(long)]
-    pub(in crate::bayes) amplitude_prior_sd: f64,
+    pub(crate) amplitude_prior_sd: f64,
     /// Prior scale, in micrometers, for length scale.
     #[arg(long)]
-    pub(in crate::bayes) length_scale_prior_sd_um: f64,
+    pub(crate) length_scale_prior_sd_um: f64,
     /// Known observation-noise standard deviation.
     #[arg(long)]
-    pub(in crate::bayes) known_noise_sd: f64,
+    pub(crate) known_noise_sd: f64,
     /// Diagonal stabilization added to covariance matrices.
     #[arg(long)]
-    pub(in crate::bayes) jitter: f64,
+    pub(crate) jitter: f64,
     #[command(flatten)]
-    pub(in crate::bayes) nuts: NutsArgs,
+    pub(crate) nuts: NutsArgs,
     /// Maximum worker execution time in seconds.
     #[arg(long)]
-    pub(in crate::bayes) timeout_seconds: u64,
+    pub(crate) timeout_seconds: u64,
     /// Destination for the analysis output.
     #[arg(long)]
-    pub(in crate::bayes) out: PathBuf,
+    pub(crate) out: PathBuf,
 }
 
 #[derive(Debug, Args)]

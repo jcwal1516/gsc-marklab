@@ -19,51 +19,43 @@ use marklab_bayes::MidpointQuadratureValue;
 use marklab_bayes::NutsSamplingSpec;
 use marklab_bayes::RectangularWindow;
 
-use super::arbitrary_window_ipp::prepare_sorted;
-use super::arbitrary_window_ipp::PreparedArbitraryWindowIpp;
 use super::arbitrary_window_ipp::{
-    ArbitraryWindowInputArgs, ArbitraryWindowLimitArgs, ArbitraryWindowPriorArgs,
+    prepare_sorted, ArbitraryWindowInputArgs, ArbitraryWindowLimitArgs, ArbitraryWindowPriorArgs,
+    DrawNodeWorkArgs, PreparedArbitraryWindowIpp,
 };
 use super::call_worker;
 use super::publish_json;
 use super::worker_identity;
 use super::CliError;
-use super::PosteriorSamplingArgs;
+use super::NutsArgs;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct FitArguments {
     #[command(flatten)]
-    inputs: ArbitraryWindowInputArgs,
+    pub(crate) inputs: ArbitraryWindowInputArgs,
     #[command(flatten)]
-    priors: ArbitraryWindowPriorArgs,
+    pub(crate) priors: ArbitraryWindowPriorArgs,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    pub(crate) nuts: NutsArgs,
     #[command(flatten)]
-    limits: ArbitraryWindowLimitArgs,
-    /// Upper bound on chains × draws per chain × quadrature nodes.
-    #[arg(long)]
-    maximum_draw_node_work: u64,
+    pub(crate) limits: ArbitraryWindowLimitArgs,
+    #[command(flatten)]
+    pub(crate) draw_work: DrawNodeWorkArgs,
     /// Maximum worker execution time in seconds.
     #[arg(long)]
-    timeout_seconds: u64,
+    pub(crate) timeout_seconds: u64,
     /// Destination for the analysis output.
     #[arg(long)]
-    out: PathBuf,
+    pub(crate) out: PathBuf,
 }
 
-pub(super) fn run(arguments: FitArguments) -> Result<(), CliError> {
-    let prepared = prepare(Parameters::from_groups(
-        arguments.inputs,
-        arguments.priors,
-        arguments.nuts.spec(),
-        &arguments.limits,
-        arguments.maximum_draw_node_work,
-        arguments.timeout_seconds,
-    ))?;
+pub(super) fn run(mut arguments: FitArguments) -> Result<(), CliError> {
+    let output = std::mem::take(&mut arguments.out);
+    let prepared = prepare(arguments.into())?;
     let result = execute(&prepared)?;
-    publish_json(&arguments.out, &result)
+    publish_json(&output, &result)
 }
 
 pub(crate) struct PreparedArbitraryWindowIppFit {
@@ -114,6 +106,19 @@ impl Parameters {
             maximum_draw_node_work,
             timeout_seconds,
         }
+    }
+}
+
+impl From<FitArguments> for Parameters {
+    fn from(arguments: FitArguments) -> Self {
+        Self::from_groups(
+            arguments.inputs,
+            arguments.priors,
+            arguments.nuts.spec(),
+            &arguments.limits,
+            arguments.draw_work.maximum_draw_node_work,
+            arguments.timeout_seconds,
+        )
     }
 }
 

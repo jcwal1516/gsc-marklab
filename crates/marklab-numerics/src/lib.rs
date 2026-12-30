@@ -13,7 +13,7 @@ pub mod summation;
 
 pub use envelope::{
     extreme_rank_length_envelope, extreme_rank_length_envelope_with_eligibility,
-    ExtremeRankLengthEnvelope,
+    extreme_rank_length_envelope_with_rounding, tie_classes, ExtremeRankLengthEnvelope,
 };
 pub use primitives::{evaluate_stable_primitives, StablePrimitivesResult, StablePrimitivesSpec};
 pub use probability::{clipped_logit, sigmoid};

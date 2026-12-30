@@ -59,6 +59,7 @@ impl Rows<'_> {
                     .flat_map(|row| [&row.latent_effect, &row.expected_count]),
             )
             .all(summary_valid)
+            && self.nodes.iter().all(|row| row.expected_count.mean > 0.0)
             && rows_match(self.types, baseline.types, |a, b| a.type_id == b.type_id)
             && rows_match(self.differences, baseline.differences, |a, b| {
                 a.type_a == b.type_a && a.type_b == b.type_b

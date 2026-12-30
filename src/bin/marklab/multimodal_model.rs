@@ -15,7 +15,7 @@ mod tensor;
 mod validation;
 
 use crate::cli_error::{into_marklab_error, require_identifiers, CliError};
-use crate::spec_files::SpecFiles;
+use crate::spec_files::{input_help, SpecFiles};
 use matrix::{run_hierarchical_factor, run_matrix_factor, run_mofa};
 use multiresolution::run_multiresolution_factor;
 use paired::{run_bayesian_pcca, run_pcca};
@@ -33,14 +33,10 @@ pub(crate) enum MultimodalModelCommand {
         command: joint_embedding::JointEmbeddingCommand,
     },
     /// Learn nonnegative modality kernel weights with nested patient cross-validation.
-    KernelFusion {
-        /// Strict patient features, target, fold assignments and resource limits.
-        #[arg(long)]
-        input: PathBuf,
-        /// New JSON result file; it must not already exist.
-        #[arg(long)]
-        out: PathBuf,
-    },
+    #[command(mut_args(input_help(
+        "Strict patient features, target, fold assignments and resource limits"
+    )))]
+    KernelFusion(SpecFiles),
     /// Estimate shared structure with probabilistic canonical correlation analysis.
     Pcca(SpecFiles),
     /// Fit a Bayesian model of shared variation between modalities.
@@ -83,7 +79,10 @@ pub(crate) enum MultimodalModelCommand {
 pub(crate) fn run_cli(command: MultimodalModelCommand) -> Result<(), CliError> {
     match command {
         MultimodalModelCommand::JointEmbedding { command } => joint_embedding::run(command),
-        MultimodalModelCommand::KernelFusion { input, out } => run_kernel_fusion(input, out),
+        MultimodalModelCommand::KernelFusion(files) => files.run(
+            "kernel-fusion",
+            marklab_prediction::learn_multimodal_kernels,
+        ),
         MultimodalModelCommand::Pcca(SpecFiles { input, out }) => run_pcca(input, out),
         MultimodalModelCommand::BayesianPcca(SpecFiles { input, out }) => {
             run_bayesian_pcca(input, out)
@@ -115,7 +114,6 @@ pub(crate) fn run_cli(command: MultimodalModelCommand) -> Result<(), CliError> {
         }
         MultimodalModelCommand::CompareModels(args) => {
             super::bayes::complementarity::run_multimodal_comparison(args)
-                .map_err(|error| CliError::Backend(error.to_string()))
         }
         MultimodalModelCommand::Validate {
             seed,
@@ -123,18 +121,6 @@ pub(crate) fn run_cli(command: MultimodalModelCommand) -> Result<(), CliError> {
             out,
         } => run_validation_suite(seed, timeout_seconds, out),
     }
-}
-
-fn run_kernel_fusion(input: PathBuf, out: PathBuf) -> Result<(), CliError> {
-    let bytes = super::input_file::read_regular_file(
-        &input,
-        16 * 1024 * 1024,
-        "kernel-fusion input must be a regular file within 16 MiB",
-    )?;
-    let spec: marklab_prediction::KernelFusionSpec = serde_json::from_slice(&bytes)?;
-    let result = marklab_prediction::learn_multimodal_kernels(spec)
-        .map_err(|error| CliError::Input(error.to_string()))?;
-    super::exclusive_json_output::publish_json(&out, &result, "kernel-fusion")
 }
 
 pub(crate) fn execute(command: MultimodalModelCommand) -> marklab::Result<()> {
@@ -221,4 +207,30 @@ fn check_feature_matrix<'a>(
 
 fn position_key([x, y]: [f64; 2]) -> (u64, u64) {
     (canonical_zero(x).to_bits(), canonical_zero(y).to_bits())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use crate::command_tree::tests::run_line;
+
+    #[test]
+    fn model_comparison_reports_invalid_input_like_the_command_it_shares() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("patients.csv"), "patient_id\np1\n").unwrap();
+        let [comparison, complementarity] = [
+            "multimodal compare-models",
+            "bayes test-cell-patch-complementarity",
+        ]
+        .map(|command| {
+            let line = format!(
+                "{command} --input @patients.csv --outer-folds 4 --inner-folds 3 \
+                 --ridge-alphas 1 --permutations 9 --seed 1 --timeout-seconds 1 --out @result"
+            );
+            run_line(directory.path(), &line).expect_err(command)
+        });
+        assert_eq!(comparison, complementarity);
+        assert!(comparison.contains("requires patient/fold/target prefix"));
+    }
 }

@@ -41,7 +41,6 @@ pub struct ContainedCellPatchEmbeddingDispersion {
     expected_patches_artifact_id: ArtifactId,
     patch_context_artifact_id: ArtifactId,
     patch_footprints_artifact_id: ArtifactId,
-    cell_patch_producer_artifact_id: ArtifactId,
 }
 
 impl ContainedCellPatchEmbeddingDispersion {
@@ -400,7 +399,6 @@ pub fn contained_cell_patch_embedding_dispersion(
         expected_patches_artifact_id: link.expected_patches_artifact_id(),
         patch_context_artifact_id: link.patch_context_artifact_id(),
         patch_footprints_artifact_id: link.patch_footprints_artifact_id(),
-        cell_patch_producer_artifact_id: link.producer_artifact_id(),
     })
 }
 

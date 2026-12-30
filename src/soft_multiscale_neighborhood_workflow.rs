@@ -11,8 +11,8 @@ use crate::{
         DeclaredScalarPatternInput, ScalarMarkId, SoftMultiscaleNeighborhoodConfig,
         SoftMultiscaleNeighborhoodResult,
     },
-    soft_multiscale_neighborhood::configuration_digest,
-    soft_neighborhood_composition_workflow::valid_probability_vector,
+    soft_multiscale_neighborhood::{configuration_digest, total_variation_distance},
+    soft_neighborhood_composition_workflow::neighborhood_rows_match,
     soft_simplex_workflow::{SoftSimplexAnalysis, SoftSimplexEstimator},
     ObservationWindow2D,
 };
@@ -142,43 +142,19 @@ fn validate(
     }
     let mut total_visits = 0_usize;
     for (scale, radius) in result.scales.iter().zip(config.radii_um()) {
-        if scale.rows.len() != input.pattern().len() {
-            return Err(invalid("soft multiscale scale row count differs"));
-        }
-        let mut scale_visits = 0_usize;
-        let mut scale_zeros = 0_usize;
-        for (row, value) in scale.rows.iter().enumerate() {
-            scale_visits = scale_visits
-                .checked_add(value.neighbor_count)
-                .ok_or_else(|| invalid("soft multiscale scale visit count overflow"))?;
-            if value.neighbor_count == 0 {
-                scale_zeros = scale_zeros
-                    .checked_add(1)
-                    .ok_or_else(|| invalid("soft multiscale zero count overflow"))?;
-            }
-            if value.row != row
-                || value.cell_id != input.cell_ids()[row].as_str()
-                || value.mean_neighbor_probabilities.is_some() != (value.neighbor_count > 0)
-                || value
-                    .mean_neighbor_probabilities
-                    .as_ref()
-                    .is_some_and(|values| !valid_probability_vector(values, levels.len()))
-            {
-                return Err(invalid("soft multiscale row is inconsistent"));
-            }
-        }
         total_visits = total_visits
             .checked_add(scale.directed_pair_visits)
             .ok_or_else(|| invalid("soft multiscale visit count overflow"))?;
         if scale.radius_um.to_bits() != radius.to_bits()
             || !marklab_core::backend::is_sha256(&scale.graph_digest)
-            || scale.directed_pair_visits != scale_visits
-            || scale.zero_neighbor_cell_count != scale_zeros
-            || scale.mean_neighbor_class_mass.is_some() != (scale.directed_pair_visits > 0)
-            || scale
-                .mean_neighbor_class_mass
-                .as_ref()
-                .is_some_and(|values| !valid_probability_vector(values, levels.len()))
+            || !neighborhood_rows_match(
+                &scale.rows,
+                scale.directed_pair_visits,
+                scale.zero_neighbor_cell_count,
+                scale.mean_neighbor_class_mass.as_deref(),
+                input.cell_ids(),
+                levels.len(),
+            )
         {
             return Err(invalid("soft multiscale scale is inconsistent"));
         }
@@ -190,26 +166,9 @@ fn validate(
             .windows(2)
             .zip(&result.adjacent_scale_total_variation_distance)
             .any(|(scales, observed)| {
-                let expected = match (
-                    scales[0].mean_neighbor_class_mass.as_deref(),
-                    scales[1].mean_neighbor_class_mass.as_deref(),
-                ) {
-                    (Some(left), Some(right)) => Some(
-                        0.5 * left
-                            .iter()
-                            .zip(right)
-                            .map(|(left, right)| (left - right).abs())
-                            .sum::<f64>(),
-                    ),
-                    _ => None,
-                };
-                match (observed, expected) {
-                    (Some(observed), Some(expected)) => {
-                        !unit_interval(*observed) || observed.to_bits() != expected.to_bits()
-                    }
-                    (None, None) => false,
-                    _ => true,
-                }
+                observed.is_some_and(|value| !unit_interval(value))
+                    || observed.map(f64::to_bits)
+                        != total_variation_distance(&scales[0], &scales[1]).map(f64::to_bits)
             })
     {
         return Err(invalid("soft multiscale aggregate is inconsistent"));

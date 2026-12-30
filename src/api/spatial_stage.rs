@@ -2,10 +2,7 @@ use crate::{
     config::AnalysisConfig,
     data::Pattern,
     errors::{MarklabError, Result},
-    geom::{
-        length_scales::{analysis_effective_length_um, maximum_interpretable_scale_for_points_um},
-        spatial_index::SpatialIndex2D,
-    },
+    geom::spatial_index::SpatialIndex2D,
     memory_budget::enforce_storage_budget,
     multiscale_residual::energy::relative_scale_energies_from_field,
     multiscale_residual::territories::ResidualTerritoryPlan,
@@ -17,14 +14,15 @@ use crate::{
         comparison::{matched_periodogram_diagnostic, PeriodogramDiagnostic},
         raster::RasterAssignmentPlan,
     },
+    permutation::stratified::StratifiedPermutationPlan,
     spectra::anisotropy::{
         permutation_whitened_anisotropy, AnisotropyPermutationOptions, PermutationAnisotropy,
     },
 };
 
 use super::{
-    context::MarkedAnalysisContext,
     mark_pair_stage::{admit_mark_pair_plan, mark_pair_covariance_with_envelope},
+    max_scale_um,
     multiscale_stage::{
         multiscale_residual_scalar_p_values, scale_energy_with_envelope, territories_for,
     },
@@ -69,32 +67,32 @@ pub(super) fn admit_geometry(
     let plan_budget_bytes = geometry_budget_bytes.saturating_sub(index.estimated_storage_bytes());
     admit_mark_pair_plan(config, pattern, &index, plan_budget_bytes)?;
     if config.multiscale_residual.enabled && config.multiscale_residual.territory_detection {
-        let max_scale_um = maximum_interpretable_scale_for_points_um(
-            pattern.window.analysis_effective_length_um,
-            &pattern.x_um,
-            &pattern.y_um,
-            config.validation.largest_interpretable_scale_fraction,
-        )
-        .unwrap_or(0.0);
-        ResidualTerritoryPlan::admit_with_index(pattern, &index, max_scale_um, plan_budget_bytes)?;
+        ResidualTerritoryPlan::admit_with_index(
+            pattern,
+            &index,
+            max_scale_um(config, pattern),
+            plan_budget_bytes,
+        )?;
     }
     Ok(())
 }
 
 pub(super) fn run(
     config: &AnalysisConfig,
-    analysis_context: &MarkedAnalysisContext<'_>,
+    pattern: &Pattern,
     includes_pooled: bool,
     configured_strata: Option<&[u32]>,
     low_k_excess: Option<f64>,
     context: ExecutionContext<'_>,
 ) -> Result<Output> {
-    let pattern = analysis_context.pattern();
     let ExecutionContext {
         geometry_budget_bytes,
         timings,
         threads,
     } = context;
+    let strata_plan = configured_strata
+        .map(|strata| StratifiedPermutationPlan::new(&pattern.mark, strata))
+        .transpose()?;
     let spatial_index = timed_stage(timings, "spatial_index", threads, || -> Result<_> {
         if !includes_pooled {
             return Ok(None);
@@ -112,13 +110,7 @@ pub(super) fn run(
                 pattern,
                 pattern.window.d_nn_mean_um.max(1.0) * 0.5,
                 config.spectrum.low_k_shells,
-                maximum_interpretable_scale_for_points_um(
-                    pattern.window.analysis_effective_length_um,
-                    &pattern.x_um,
-                    &pattern.y_um,
-                    config.validation.largest_interpretable_scale_fraction,
-                )
-                .unwrap_or(0.0),
+                max_scale_um(config, pattern),
                 geometry_budget_bytes,
             )
         })
@@ -131,7 +123,13 @@ pub(super) fn run(
                         "pooled mark-pair covariance requires a spatial index".into(),
                     )
                 })?;
-                mark_pair_covariance_with_envelope(config, pattern, index, geometry_budget_bytes)
+                mark_pair_covariance_with_envelope(
+                    config,
+                    pattern,
+                    strata_plan.as_ref(),
+                    index,
+                    geometry_budget_bytes,
+                )
             } else {
                 Ok((Vec::new(), AnalysisSection::NotApplicable, 0))
             }
@@ -147,18 +145,11 @@ pub(super) fn run(
                         "pooled residual territories require a spatial index".into(),
                     )
                 })?;
-                let max_scale_um = maximum_interpretable_scale_for_points_um(
-                    pattern.window.analysis_effective_length_um,
-                    &pattern.x_um,
-                    &pattern.y_um,
-                    config.validation.largest_interpretable_scale_fraction,
-                )
-                .unwrap_or(0.0);
                 let index_storage_bytes = index.estimated_storage_bytes();
                 let plan = ResidualTerritoryPlan::new_with_index(
                     pattern,
                     index,
-                    max_scale_um,
+                    max_scale_um(config, pattern),
                     geometry_budget_bytes.saturating_sub(index_storage_bytes),
                 )?;
                 let territories = territories_for(config, pattern, &plan, &pattern.mark)?;
@@ -186,14 +177,8 @@ pub(super) fn run(
                     seed: config.permutation.seed,
                     alpha: config.inference.family_wise_alpha,
                     k_chunk_modes: config.performance.k_chunk_modes,
-                    n_marked: analysis_context.n_marked(),
-                    max_scale_um: maximum_interpretable_scale_for_points_um(
-                        pattern.window.analysis_effective_length_um,
-                        &pattern.x_um,
-                        &pattern.y_um,
-                        config.validation.largest_interpretable_scale_fraction,
-                    )
-                    .unwrap_or(0.0),
+                    n_marked: pattern.n_marked(),
+                    max_scale_um: max_scale_um(config, pattern),
                 },
             )
         } else {
@@ -205,6 +190,7 @@ pub(super) fn run(
             multiscale_analysis(
                 config,
                 pattern,
+                strata_plan.as_ref(),
                 includes_pooled,
                 territory_plan.as_ref(),
                 territories.len(),
@@ -228,6 +214,7 @@ pub(super) fn run(
 fn multiscale_analysis(
     config: &AnalysisConfig,
     pattern: &Pattern,
+    strata: Option<&StratifiedPermutationPlan>,
     includes_pooled: bool,
     territory_plan: Option<&ResidualTerritoryPlan>,
     territory_count: usize,
@@ -298,6 +285,7 @@ fn multiscale_analysis(
     let (curve, scale_energy) = scale_energy_with_envelope(
         config,
         pattern,
+        strata,
         &raster_plan,
         energies.local_difference,
         energies.residual,
@@ -307,6 +295,7 @@ fn multiscale_analysis(
         multiscale_residual_scalar_p_values(
             config,
             pattern,
+            strata,
             &raster_plan,
             territory_plan,
             energies.block_mean,
@@ -329,22 +318,15 @@ fn multiscale_analysis(
 
 pub(super) fn estimated_raster_pixels(pattern: &Pattern) -> usize {
     let cell_size = pattern.window.d_nn_mean_um.max(1.0);
-    let analysis_effective_length_um = analysis_effective_length_um(
-        pattern.window.analysis_effective_length_um,
-        &pattern.x_um,
-        &pattern.y_um,
-    )
-    .unwrap_or(cell_size);
-    let side = (analysis_effective_length_um.max(cell_size) / cell_size)
-        .ceil()
-        .max(1.0) as usize;
+    let length = pattern.effective_length_um().unwrap_or(cell_size);
+    let side = (length.max(cell_size) / cell_size).ceil().max(1.0) as usize;
     side.saturating_mul(side).max(pattern.len())
 }
 
 #[cfg(test)]
 mod tests {
     use crate::{
-        api::{context::MarkedAnalysisContext, mark_pair_stage, spatial_stage, spectrum_stage},
+        api::{mark_pair_stage, spatial_stage, spectrum_stage},
         config::AnalysisConfig,
         data::Pattern,
         geom::spatial_index::SpatialIndex2D,
@@ -382,6 +364,7 @@ mod tests {
         mark_pair_stage::mark_pair_covariance_with_envelope(
             &config,
             &pattern,
+            None,
             &spatial_index,
             usize::MAX,
         )
@@ -430,7 +413,7 @@ mod tests {
         reset_plan_build_call_count();
 
         let error = engine
-            .analyze_pattern_inner(&pattern)
+            .analyze_pattern_inner(&pattern, 1)
             .expect_err("pair plan should exceed the remaining budget");
 
         assert!(
@@ -459,10 +442,9 @@ mod tests {
         reset_residual_plan_build_call_count();
 
         let mut timings = Vec::new();
-        let analysis_context = MarkedAnalysisContext::new(&pattern);
         spatial_stage::run(
             &config,
-            &analysis_context,
+            &pattern,
             true,
             None,
             None,
@@ -497,10 +479,9 @@ mod tests {
         reset_raster_plan_build_call_count();
 
         let mut timings = Vec::new();
-        let analysis_context = MarkedAnalysisContext::new(&pattern);
         spatial_stage::run(
             &config,
-            &analysis_context,
+            &pattern,
             true,
             None,
             None,

@@ -107,7 +107,7 @@ fn embedding_cross_covariance_is_bounded_then_replays_the_direct_typed_result() 
         assert_eq!(identity["inputs"][index]["byte_len"], bytes.len() as u64);
     }
     assert_eq!(identity["configuration_digest"], configuration.to_string());
-    assert_eq!(identity["scheduler_output_limit_bytes"], 1024 * 1024);
+    assert_eq!(identity["scheduler_output_limit_bytes"], 128 * 1024 * 1024);
     let execution_policy = b"serial;complete-vector-cross-covariance;physical-distance-bins;undirected-symmetrization;compensated-sums;maximum_points=3;maximum_dimension=3;maximum_pair_visits=3;maximum_matrix_elements=27;memory_budget_mib=16";
     assert_eq!(
         identity["execution_policy_digest"],

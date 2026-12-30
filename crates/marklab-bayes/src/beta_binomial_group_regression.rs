@@ -1,7 +1,7 @@
 use crate::is_worker_timeout;
 use crate::validation::require_identifier;
 use crate::validation::{
-    claim_if_complete, is_sha256, validate_fit_state,
+    claim_if_complete, is_sha256, mean, validate_fit_state,
     validate_mcse_summary as validate_supported_summary, SummarySupport,
 };
 
@@ -401,13 +401,11 @@ fn validate_predictive(
         .map(|patient| patient.successes)
         .sum();
     let group_mean = |group: &str| {
-        let values = request
+        let patients = request
             .patients
             .iter()
-            .filter(|patient| patient.group == group)
-            .map(|patient| patient.successes as f64 / patient.trials as f64)
-            .collect::<Vec<_>>();
-        values.iter().sum::<f64>() / values.len() as f64
+            .filter(|patient| patient.group == group);
+        mean(patients.map(|patient| patient.successes as f64 / patient.trials as f64))
     };
     let observed_difference = group_mean(comparison) - group_mean(reference);
     let predictive = &result.posterior_predictive;

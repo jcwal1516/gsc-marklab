@@ -36,24 +36,42 @@ fn region_retrieval_project_matches_the_direct_command_with_an_inactive_feature(
     }
 }
 
+#[test]
+fn region_retrieval_refuses_a_query_whose_columns_differ_from_the_training_columns() {
+    let mut inputs = regions(["0,0", "1,0", "3,4", "5,4"], "0.9,0");
+    for columns in ["embedding_1,embedding_0", "embedding_0,embedding_2"] {
+        inputs.write("--query", query(columns, "0.9,0"));
+        inputs.assert_rejected(
+            &format!("bayes retrieve-analogous-regions {RETRIEVAL}"),
+            "query embedding columns must equal the training columns in order",
+        );
+        inputs.assert_project_rejected(&format!("region-retrieval {RETRIEVAL}"));
+    }
+}
+
 const RETRIEVAL: &str = "--k 2 --leakage-policy exclude_same_patient_and_site \
     --maximum-component-candidate-visits 32";
 
-fn regions(training: [&str; 4], query: &str) -> InputFiles {
-    let provenance = "a".repeat(64);
+const PROVENANCE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn query(columns: &str, embedding: &str) -> String {
+    format!(
+        "region_id,patient_id,site_id,domain,provenance_sha256,{columns}\n\
+         q,p9,s9,tumor,{PROVENANCE},{embedding}\n"
+    )
+}
+
+fn regions(training: [&str; 4], embedding: &str) -> InputFiles {
     let mut rows = String::from(
         "region_id,patient_id,site_id,split,domain,provenance_sha256,embedding_0,embedding_1\n",
     );
     for (index, embedding) in (1..).zip(training) {
         writeln!(
             rows,
-            "r{index},p{index},s{index},train,tumor,{provenance},{embedding}"
+            "r{index},p{index},s{index},train,tumor,{PROVENANCE},{embedding}"
         )
         .unwrap();
     }
-    let query = format!(
-        "region_id,patient_id,site_id,domain,provenance_sha256,embedding_0,embedding_1\n\
-         q,p9,s9,tumor,{provenance},{query}\n"
-    );
+    let query = query("embedding_0,embedding_1", embedding);
     InputFiles::new(&[("--training", &rows), ("--query", &query)])
 }

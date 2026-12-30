@@ -156,7 +156,7 @@ pub(crate) struct PairedMaxTArgs {
     /// Second within-patient condition label.
     #[arg(long)]
     pub(super) condition_b: String,
-    /// Number of randomized label or residual assignments.
+    /// Number of random sign-flip assignments of the within-patient differences.
     #[arg(long)]
     pub(super) permutations: usize,
     /// Random seed for reproducible simulation or inference.
@@ -425,7 +425,7 @@ pub(crate) struct PairedPermutationArgs {
     /// Second within-patient condition label.
     #[arg(long)]
     pub(super) condition_b: String,
-    /// Number of randomized label or residual assignments.
+    /// Number of random sign-flip assignments of the within-patient differences.
     #[arg(long)]
     pub(super) permutations: usize,
     /// Random seed for reproducible simulation or inference.

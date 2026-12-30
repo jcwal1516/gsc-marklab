@@ -1,14 +1,13 @@
-use std::{borrow::Cow, path::PathBuf};
+use std::borrow::Cow;
 
-use clap::Args;
 use marklab_bayes::GaussianCrossedNestedWorkerResult;
 use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
 
 use super::{
-    bayes::{gaussian_crossed_nested_hierarchy, NutsArgs},
+    bayes::gaussian_crossed_nested_hierarchy::{self, Options},
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    CliError,
+    CliError, InProject,
 };
 
 const INPUT_KIND: &str =
@@ -16,45 +15,12 @@ const INPUT_KIND: &str =
 const IMPLEMENTATION_IDENTITY: &str =
     "marklab-project-pymc-gaussian-crossed-nested-hierarchy-node-v1";
 
-#[derive(Debug, Args)]
-pub(crate) struct ProjectArgs {
-    /// Directory of the durable project used to cache this analysis.
-    #[arg(long)]
-    project: PathBuf,
-    /// CSV with patient_id, slide_id, roi_id, batch_id, cohort_id, exposure and outcome columns.
-    #[arg(long)]
-    input: PathBuf,
-    /// Prior scale for intercept.
-    #[arg(long)]
-    intercept_prior_sd: f64,
-    /// Prior scale for slope.
-    #[arg(long)]
-    slope_prior_sd: f64,
-    /// Prior scale for component.
-    #[arg(long)]
-    component_prior_sd: f64,
-    #[command(flatten)]
-    nuts: NutsArgs,
-    /// Maximum worker execution time in seconds.
-    #[arg(long)]
-    timeout_seconds: u64,
-    /// Destination for the analysis output.
-    #[arg(long)]
-    out: PathBuf,
-}
-
-pub(super) fn run(arguments: ProjectArgs) -> Result<(), CliError> {
+pub(super) fn run(arguments: InProject<Options>) -> Result<(), CliError> {
     const LABEL: &str = "crossed/nested hierarchy input";
-    let source = Source::identify(arguments.input.clone(), INPUT_KIND)?;
-    let input_path_identity = arguments.input.to_string_lossy().into_owned().into_bytes();
-    let prepared = gaussian_crossed_nested_hierarchy::prepare(
-        arguments.input,
-        arguments.intercept_prior_sd,
-        arguments.slope_prior_sd,
-        arguments.component_prior_sd,
-        arguments.nuts.spec(),
-        arguments.timeout_seconds,
-    )?;
+    let InProject { project, command } = arguments;
+    let source = Source::identify(command.input.clone(), INPUT_KIND)?;
+    let input_path_identity = command.input.to_string_lossy().into_owned().into_bytes();
+    let prepared = gaussian_crossed_nested_hierarchy::prepare(&command)?;
     source.ensure_unchanged(LABEL)?;
     let contract = NodeContract {
         id: "pymc-gaussian-crossed-nested-hierarchy",
@@ -86,7 +52,7 @@ pub(super) fn run(arguments: ProjectArgs) -> Result<(), CliError> {
         },
     )?;
     let run = durable::execute_python_node(
-        &arguments.project,
+        &project,
         &node,
         (
             "marklab.pymc_gaussian_crossed_nested_hierarchy_worker_result",
@@ -99,7 +65,7 @@ pub(super) fn run(arguments: ProjectArgs) -> Result<(), CliError> {
         .into_fit(prepared.request.clone(), prepared.input_identity.clone());
     durable::publish(
         "gaussian-crossed-nested-hierarchy",
-        &arguments.out,
+        &command.out,
         &fit,
         run.cache_status,
     )

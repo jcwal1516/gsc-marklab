@@ -1,10 +1,10 @@
-use super::cli_schema::ModelProjectArgs;
+use super::cli_schema::InProject;
 use super::durable;
+use crate::bayes::Fit;
 
 use super::{
-    bayes, cache_status_name, CliError, Codec, FusedGromovWassersteinProjectArgs,
-    FusedGromovWassersteinWorkerResult, HierarchicalNormalProjectArgs, NodeError,
-    NormalMeanProjectArgs, Source, SourceNode, StaticBackendWorkflow,
+    bayes, cache_status_name, CliError, Codec, FusedGromovWassersteinWorkerResult, NodeError,
+    Source, SourceNode, StaticBackendWorkflow,
 };
 
 macro_rules! run_pymc_fit {
@@ -14,8 +14,8 @@ macro_rules! run_pymc_fit {
             $workflow,
             $name,
             concat!($name, " input"),
-            [$args.model.input.clone()],
-            $prepare($args.model),
+            [$args.command.model.input.clone()],
+            $prepare($args.command.model),
             $execute,
             into_result,
         )
@@ -49,45 +49,40 @@ macro_rules! run_pymc_fit {
         let fit = run
             .output
             .$finish(prepared.request, prepared.input_identity);
-        durable::publish($name, &$args.out, &fit, run.cache_status)
+        durable::publish($name, &$args.command.out, &fit, run.cache_status)
     }};
 }
 
-pub(super) fn run_normal_mean(args: NormalMeanProjectArgs) -> Result<(), CliError> {
+pub(super) fn run_normal_mean(args: InProject<bayes::NormalMeanArgs>) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
         PymcNormalMean,
         "normal-mean",
         "normal-mean input",
-        [args.input.clone()],
-        bayes::prepare_normal_mean(
-            args.input,
-            args.prior_mean,
-            args.prior_sd,
-            args.known_sigma,
-            args.nuts.spec(),
-            args.timeout_seconds,
-        ),
+        [args.command.input.clone()],
+        bayes::prepare_normal_mean(&args.command),
         bayes::execute_normal_mean,
         into_fit,
     )
 }
 
-pub(super) fn run_hierarchical_normal(args: HierarchicalNormalProjectArgs) -> Result<(), CliError> {
+pub(super) fn run_hierarchical_normal(
+    args: InProject<Fit<bayes::NormalObservations>>,
+) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
         PymcHierarchicalNormal,
         "hierarchical-normal",
         "hierarchical-normal input",
-        [args.input.clone()],
-        bayes::prepare_hierarchical(args.input, args.model),
+        [args.command.model.input.clone()],
+        bayes::prepare_hierarchical(args.command.model.input, args.command.model.model),
         bayes::execute_hierarchical,
         into_fit,
     )
 }
 
 pub(super) fn run_beta_binomial_hierarchy(
-    args: ModelProjectArgs<bayes::BetaBinomialArgs>,
+    args: InProject<Fit<bayes::BetaBinomialArgs>>,
 ) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
@@ -99,7 +94,7 @@ pub(super) fn run_beta_binomial_hierarchy(
 }
 
 pub(super) fn run_beta_binomial_group_regression(
-    args: ModelProjectArgs<bayes::BetaBinomialGroupArgs>,
+    args: InProject<Fit<bayes::BetaBinomialGroupArgs>>,
 ) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
@@ -111,7 +106,7 @@ pub(super) fn run_beta_binomial_group_regression(
 }
 
 pub(super) fn run_dirichlet_multinomial_group(
-    args: ModelProjectArgs<bayes::DirichletGroupArgs>,
+    args: InProject<Fit<bayes::DirichletGroupArgs>>,
 ) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
@@ -123,7 +118,7 @@ pub(super) fn run_dirichlet_multinomial_group(
 }
 
 pub(super) fn run_ordinal_group(
-    args: ModelProjectArgs<bayes::OrdinalGroupArgs>,
+    args: InProject<Fit<bayes::OrdinalGroupArgs>>,
 ) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
@@ -135,7 +130,7 @@ pub(super) fn run_ordinal_group(
 }
 
 pub(super) fn run_ordinal_group_site_hierarchy(
-    args: ModelProjectArgs<bayes::OrdinalSiteArgs>,
+    args: InProject<Fit<bayes::OrdinalSiteArgs>>,
 ) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
@@ -147,22 +142,22 @@ pub(super) fn run_ordinal_group_site_hierarchy(
 }
 
 pub(super) fn run_nonproportional_ordinal_group_site(
-    args: ModelProjectArgs<bayes::NonproportionalOrdinalArgs>,
+    args: InProject<Fit<bayes::NonproportionalOrdinalArgs>>,
 ) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
         PymcNonproportionalOrdinalGroupSite,
         "nonproportional-ordinal-group-site",
         "nonproportional ordinal input",
-        [args.model.input.clone()],
-        bayes::prepare_nonproportional_ordinal_group_site(args.model),
+        [args.command.model.input.clone()],
+        bayes::prepare_nonproportional_ordinal_group_site(args.command.model),
         bayes::execute_nonproportional_ordinal_group_site,
         into_result,
     )
 }
 
 pub(super) fn run_hurdle_beta_binomial_group(
-    args: ModelProjectArgs<bayes::HurdleBetaBinomialArgs>,
+    args: InProject<Fit<bayes::HurdleBetaBinomialArgs>>,
 ) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
@@ -174,7 +169,7 @@ pub(super) fn run_hurdle_beta_binomial_group(
 }
 
 pub(super) fn run_beta_binomial_group_gender_regression(
-    args: ModelProjectArgs<bayes::BetaBinomialGenderArgs>,
+    args: InProject<Fit<bayes::BetaBinomialGenderArgs>>,
 ) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
@@ -186,7 +181,7 @@ pub(super) fn run_beta_binomial_group_gender_regression(
 }
 
 pub(super) fn run_beta_binomial_group_gender_slide_hierarchy(
-    args: ModelProjectArgs<bayes::BetaBinomialSlideArgs>,
+    args: InProject<Fit<bayes::BetaBinomialSlideArgs>>,
 ) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
@@ -198,7 +193,7 @@ pub(super) fn run_beta_binomial_group_gender_slide_hierarchy(
 }
 
 pub(super) fn run_student_t_hierarchy(
-    args: ModelProjectArgs<bayes::StudentTArgs>,
+    args: InProject<Fit<bayes::StudentTArgs>>,
 ) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
@@ -210,47 +205,34 @@ pub(super) fn run_student_t_hierarchy(
 }
 
 pub(super) fn run_gridded_lgcp(
-    args: ModelProjectArgs<bayes::GriddedLgcpModelArgs>,
+    args: InProject<Fit<bayes::GriddedLgcpModelArgs>>,
 ) -> Result<(), CliError> {
     run_pymc_fit!(
         args,
         PymcGriddedLgcp,
         "gridded-lgcp",
         "gridded-LGCP input",
-        [args.model.events.clone(), args.model.grid.clone()],
-        bayes::prepare_gridded_lgcp(None, args.model),
+        [
+            args.command.model.events.clone(),
+            args.command.model.grid.clone()
+        ],
+        bayes::prepare_gridded_lgcp(None, args.command.model),
         bayes::execute_gridded_lgcp,
         into_fit,
     )
 }
 
 pub(super) fn run_fused_gromov_wasserstein(
-    args: FusedGromovWassersteinProjectArgs,
+    args: InProject<bayes::FgwArgs>,
 ) -> Result<(), CliError> {
-    let FusedGromovWassersteinProjectArgs {
+    let InProject {
         project: project_path,
-        input: input_path,
-        alpha,
-        epsilon,
-        feature_scale,
-        structure_scale,
-        tolerance,
-        maximum_iterations,
-        timeout_seconds,
-        out: output_path,
+        command: mut arguments,
     } = args;
     let backend = StaticBackendWorkflow::PotFusedGromovWasserstein.descriptor();
-    let source = Source::identify(input_path.clone(), backend.input_kinds[0])?;
-    let prepared = bayes::fused_gromov::prepare(crate::bayes::fused_gromov::Parameters {
-        input: input_path,
-        alpha,
-        epsilon,
-        feature_scale,
-        structure_scale,
-        tolerance,
-        maximum_iterations,
-        timeout_seconds,
-    })?;
+    let source = Source::identify(arguments.input.clone(), backend.input_kinds[0])?;
+    let output_path = std::mem::take(&mut arguments.out);
+    let prepared = bayes::fused_gromov::prepare(arguments)?;
     source.ensure_unchanged("FGW input")?;
     let contract = backend.contract(
         &prepared.request.backend,

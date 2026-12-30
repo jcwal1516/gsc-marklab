@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use marklab_core::Enclosure;
 use serde::{Deserialize, Serialize};
 
 use super::binning::{bin_count, min_max, minimum_discs_for_two_bins, NearestGrid};
@@ -395,6 +396,7 @@ fn analyze_radius(
                     .map(|&variable| names[variable as usize].clone())
                     .collect(),
                 values,
+                disc_count,
             )
         })
         .collect::<Vec<_>>();
@@ -421,7 +423,8 @@ pub(super) fn null_mean_sd(null: &[f64]) -> (f64, f64) {
     (mean, (squares / (null.len() - 1) as f64).sqrt())
 }
 
-fn summarize(variables: Vec<String>, values: &[f64]) -> SpaceCisEnsemble {
+/// `discs` bounds the occupied bins of every subset's histogram.
+fn summarize(variables: Vec<String>, values: &[f64], discs: usize) -> SpaceCisEnsemble {
     let observed = values[0];
     let null = &values[1..];
     let (mean, sd) = null_mean_sd(null);
@@ -441,9 +444,20 @@ fn summarize(variables: Vec<String>, values: &[f64]) -> SpaceCisEnsemble {
             super::normal::two_sided_p(z),
         )
     };
+    // Every subset adds one entropy, a sum over occupied bins of at most log2(discs) bits.
+    let subsets = (1_u64 << variables.len()) as f64;
+    let entropy = (discs as f64).log2() + 1.0;
+    let error = subsets * (discs as f64 + 4.0) * f64::EPSILON * entropy;
+    // The null mean carries the same error, and averages the draws.
+    let largest = null
+        .iter()
+        .fold(0.0_f64, |largest, value| largest.max(value.abs()));
+    let error = 2.0 * error + (null.len() as f64 + 4.0) * f64::EPSILON * largest;
+    let distance = |value: f64| Enclosure::around(value - mean, error).abs();
+    let observed_distance = distance(observed);
     let extreme = null
         .iter()
-        .filter(|value| (*value - mean).abs() >= cis_mi.abs())
+        .filter(|value| distance(**value).at_least(observed_distance))
         .count();
     SpaceCisEnsemble {
         variables,

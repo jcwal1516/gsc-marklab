@@ -20,6 +20,7 @@ use marklab_workflow::{
 
 use super::{
     bayes::{self, ArbitraryWindowIppFitResult, CliError},
+    input_file::{read_bounded, MAXIMUM_INPUT_BYTES},
     topology,
 };
 
@@ -27,16 +28,9 @@ mod cli_schema;
 mod durable;
 
 pub(crate) use cli_schema::ProjectCommand;
-use cli_schema::{ArbitraryWindowIppSpatialPpcProjectArgs, InProject};
 use marklab_bayes::backend_versions::{PYMC_VERSION, PYTHON_VERSION};
 
-use cli_schema::{
-    ArbitraryWindowIppFitProjectArgs, ArbitraryWindowIppProjectArgs,
-    ArbitraryWindowLgcpFitProjectArgs, FusedGromovWassersteinProjectArgs,
-    HierarchicalNormalProjectArgs, MarkedPrepostProjectArgs, NormalMeanProjectArgs,
-    ReplicatedArbitraryWindowLgcpFitProjectArgs,
-    ReplicatedArbitraryWindowLgcpInferredKernelProjectArgs, SpecProjectArgs,
-};
+use cli_schema::{InProject, MarkedPrepostProjectArgs, SpecProjectArgs};
 pub(super) use durable::native_runtime_provenance;
 use durable::{
     cache_status_name, invalid, run_native_spec, source_artifact, Codec, NativeSpecCommand,
@@ -89,11 +83,9 @@ mod spatial3d_voxel_k;
 mod spatial_varying_coefficient;
 mod vector_semivariogram;
 
-const MAXIMUM_INPUT_BYTES: u64 = 16 * 1024 * 1024;
-const MAXIMUM_RESULT_BYTES: usize = 1024 * 1024;
-/// A worker replies with at most 16 MiB of compact JSON. Storing the exact bits of each number,
-/// indented, takes about four times as much.
-const MAXIMUM_PYTHON_RESULT_BYTES: usize = 128 * 1024 * 1024;
+/// The stored result of one node. A worker replies with at most 16 MiB of compact JSON, and storing
+/// the exact bits of each number, indented, takes about four times as much.
+const MAXIMUM_RESULT_BYTES: usize = 128 * 1024 * 1024;
 const MARKED_RESULT_KIND: &str = "application/vnd.marklab.result+json;version=0.5";
 
 mod worker_contract;
@@ -134,18 +126,6 @@ use hierarchical_models::{
     run_nonproportional_ordinal_group_site, run_normal_mean, run_ordinal_group,
     run_ordinal_group_site_hierarchy, run_student_t_hierarchy,
 };
-
-fn read_bounded(path: &Path, memory_bytes: usize, label: &str) -> Result<Vec<u8>, CliError> {
-    let maximum = MAXIMUM_INPUT_BYTES.min(memory_bytes as u64);
-    crate::input_file::read_regular_file(
-        path,
-        maximum,
-        &format!(
-            "{label} must be a regular file within {maximum} bytes: {}",
-            path.display()
-        ),
-    )
-}
 
 fn require_within_budget(
     analysis: &str,
@@ -300,32 +280,4 @@ pub(crate) fn run_cli(command: ProjectCommand) -> Result<(), CliError> {
 
 pub(crate) fn execute(command: ProjectCommand) -> marklab::Result<()> {
     run_cli(command).map_err(bayes::into_marklab_error)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn project_input_respects_both_size_limits() {
-        let directory = tempfile::tempdir().expect("temporary directory");
-        let path = directory.path().join("input.csv");
-        std::fs::write(&path, b"abc").expect("fixture");
-        assert_eq!(read_bounded(&path, 3, "points").unwrap(), b"abc");
-        for (length, budget, limit) in [
-            (3, 2, 2),
-            (MAXIMUM_INPUT_BYTES + 1, usize::MAX, MAXIMUM_INPUT_BYTES),
-        ] {
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open(&path)
-                .unwrap()
-                .set_len(length)
-                .unwrap();
-            assert!(matches!(
-                read_bounded(&path, budget, "points"), Err(CliError::Input(message))
-                    if message == format!("points must be a regular file within {limit} bytes: {}", path.display())
-            ));
-        }
-    }
 }

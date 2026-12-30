@@ -316,15 +316,6 @@ where
     Ok(())
 }
 
-pub(in crate::columnar::parquet) fn absolute_slice(
-    bytes: &[u8],
-    base: usize,
-    start: usize,
-    end: usize,
-) -> Option<&[u8]> {
-    bytes.get(start.checked_sub(base)?..end.checked_sub(base)?)
-}
-
 pub(in crate::columnar::parquet) struct PhysicalDataPage<'a> {
     pub header: PageHeader,
     pub body: &'a [u8],
@@ -335,18 +326,18 @@ pub(in crate::columnar::parquet) fn page_header_length_is_valid(header_bytes: us
     header_bytes != 0 && header_bytes <= MAXIMUM_PAGE_HEADER_BYTES
 }
 
-pub(in crate::columnar::parquet) fn read_data_page<'a>(
-    bytes: &'a [u8],
-    base_offset: usize,
+/// Reads the page at `start` in one column chunk.
+pub(in crate::columnar::parquet) fn read_data_page(
+    chunk: &[u8],
     start: usize,
-    column_end: usize,
     header_failure: ParquetFailure,
-) -> Result<PhysicalDataPage<'a>, ColumnarError> {
+) -> Result<PhysicalDataPage<'_>, ColumnarError> {
     let header_limit = start
         .checked_add(MAXIMUM_PAGE_HEADER_BYTES)
-        .map(|value| value.min(column_end))
+        .map(|value| value.min(chunk.len()))
         .ok_or(ColumnarError::SizeOverflow)?;
-    let window = absolute_slice(bytes, base_offset, start, header_limit)
+    let window = chunk
+        .get(start..header_limit)
         .ok_or_else(|| parquet_failure(header_failure))?;
     let mut protocol = BoundedCompactProtocol::new(window, page_limits());
     let header = PageHeader::read_from_in_protocol(&mut protocol)
@@ -377,7 +368,7 @@ pub(in crate::columnar::parquet) fn read_data_page<'a>(
         .ok_or(ColumnarError::SizeOverflow)?;
     if body_bytes > MAXIMUM_PAGE_BYTES
         || body_bytes != uncompressed
-        || end > column_end
+        || end > chunk.len()
         || header.type_ != PageType::DATA_PAGE_V2
         || header.crc.is_some()
         || header.data_page_header.is_some()
@@ -391,40 +382,48 @@ pub(in crate::columnar::parquet) fn read_data_page<'a>(
     {
         return Err(parquet_failure(ParquetFailure::InvalidPage));
     }
-    let body = absolute_slice(bytes, base_offset, body_start, end)
+    let body = chunk
+        .get(body_start..end)
         .ok_or_else(|| parquet_failure(ParquetFailure::InvalidPage))?;
     Ok(PhysicalDataPage { header, body, end })
 }
 
-pub(in crate::columnar::parquet) fn validate_plain_strings<'a>(
-    bytes: &[u8],
-    expected: impl Iterator<Item = &'a str>,
+/// Walks the values of a PLAIN string page. `visit` gets `None` for a value that runs past the page.
+pub(in crate::columnar::parquet) fn visit_plain_strings<'a>(
+    bytes: &'a [u8],
+    count: usize,
+    mut visit: impl FnMut(usize, Option<&'a [u8]>) -> Result<(), ColumnarError>,
 ) -> Result<(), ColumnarError> {
     let mut cursor = 0_usize;
-    for value in expected {
-        let length_end = cursor
-            .checked_add(size_of::<u32>())
+    for index in 0..count {
+        let prefix = bytes
+            .get(cursor..)
+            .and_then(<[u8]>::first_chunk::<4>)
+            .ok_or_else(|| parquet_failure(ParquetFailure::InvalidPage))?;
+        let start = cursor + prefix.len();
+        let end = start
+            .checked_add(u32::from_le_bytes(*prefix) as usize)
             .ok_or(ColumnarError::SizeOverflow)?;
-        let length = usize::try_from(u32::from_le_bytes(
-            bytes
-                .get(cursor..length_end)
-                .ok_or_else(|| parquet_failure(ParquetFailure::InvalidPage))?
-                .try_into()
-                .map_err(|_| parquet_failure(ParquetFailure::InvalidPage))?,
-        ))
-        .map_err(|_| ColumnarError::SizeOverflow)?;
-        let end = length_end
-            .checked_add(length)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        if bytes.get(length_end..end) != Some(value.as_bytes()) {
-            return Err(parquet_failure(ParquetFailure::InvalidCanonicalRows));
-        }
+        visit(index, bytes.get(start..end))?;
         cursor = end;
     }
     if cursor != bytes.len() {
         return Err(parquet_failure(ParquetFailure::InvalidPage));
     }
     Ok(())
+}
+
+pub(in crate::columnar::parquet) fn validate_plain_strings<'a>(
+    bytes: &[u8],
+    count: usize,
+    expected: impl Fn(usize) -> Option<&'a str>,
+) -> Result<(), ColumnarError> {
+    visit_plain_strings(bytes, count, |index, value| {
+        if value.is_none() || value != expected(index).map(str::as_bytes) {
+            return Err(parquet_failure(ParquetFailure::InvalidCanonicalRows));
+        }
+        Ok(())
+    })
 }
 
 pub(in crate::columnar::parquet) fn validate_plain_u64(
@@ -465,31 +464,12 @@ pub(in crate::columnar::parquet) fn validate_strings(
     bytes: &[u8],
     rows: usize,
 ) -> Result<(), ColumnarError> {
-    let mut cursor = 0_usize;
-    for _ in 0..rows {
-        let prefix_end = cursor.checked_add(4).ok_or(ColumnarError::SizeOverflow)?;
-        let length = u32::from_le_bytes(
-            bytes
-                .get(cursor..prefix_end)
-                .ok_or_else(|| parquet_failure(ParquetFailure::InvalidPage))?
-                .try_into()
-                .map_err(|_| parquet_failure(ParquetFailure::InvalidPage))?,
-        ) as usize;
-        let end = prefix_end
-            .checked_add(length)
-            .ok_or(ColumnarError::SizeOverflow)?;
-        std::str::from_utf8(
-            bytes
-                .get(prefix_end..end)
-                .ok_or_else(|| parquet_failure(ParquetFailure::InvalidPage))?,
-        )
-        .map_err(|_| parquet_failure(ParquetFailure::InvalidCanonicalRows))?;
-        cursor = end;
-    }
-    if cursor != bytes.len() {
-        return Err(parquet_failure(ParquetFailure::InvalidPage));
-    }
-    Ok(())
+    visit_plain_strings(bytes, rows, |_, value| {
+        let value = value.ok_or_else(|| parquet_failure(ParquetFailure::InvalidPage))?;
+        std::str::from_utf8(value)
+            .map(|_| ())
+            .map_err(|_| parquet_failure(ParquetFailure::InvalidCanonicalRows))
+    })
 }
 
 pub(in crate::columnar::parquet) fn validate_fixed_width(

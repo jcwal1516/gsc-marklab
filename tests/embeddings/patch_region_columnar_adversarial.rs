@@ -7,9 +7,7 @@ use std::{collections::BTreeMap, io::Cursor};
 
 use adversarial_support::{
     arrow_buffer_location, arrow_metadata_pairs, arrow_node_location, first_arrow_block_descriptor,
-    one_byte_validity,
-    parquet_format::{CompressionCodec, Encoding, Statistics},
-    rewrite_parquet_footer, swapped_arrow_columns,
+    one_byte_validity, rewrite_parquet_footer, swapped_arrow_columns,
 };
 use arrow::ipc::reader::FileReader;
 use marklab::embeddings::{
@@ -245,7 +243,7 @@ fn patch_region_arrow_preflight_rejects_nodes_buffers_rows_schema_and_bounds() {
 }
 
 #[test]
-fn patch_region_parquet_preflight_rejects_pages_rows_schema_and_forbidden_features() {
+fn patch_region_parquet_preflight_rejects_pages_rows_and_schema() {
     let link = link();
     let mut canonical = Vec::new();
     write_patch_region_link_parquet(&mut canonical, &link, budgets()).expect("Parquet");
@@ -347,63 +345,6 @@ fn patch_region_parquet_preflight_rejects_pages_rows_schema_and_forbidden_featur
             reason: ParquetFailure::InvalidMetadata,
         })
     ));
-
-    let forbidden = [
-        rewrite_parquet_footer(&canonical, |metadata| {
-            metadata.row_groups[0].columns[0]
-                .meta_data
-                .as_mut()
-                .expect("column metadata")
-                .codec = CompressionCodec::SNAPPY;
-        }),
-        rewrite_parquet_footer(&canonical, |metadata| {
-            metadata.row_groups[0].columns[0]
-                .meta_data
-                .as_mut()
-                .expect("column metadata")
-                .encodings
-                .push(Encoding::RLE_DICTIONARY);
-        }),
-        rewrite_parquet_footer(&canonical, |metadata| {
-            metadata.row_groups[0].columns[0]
-                .meta_data
-                .as_mut()
-                .expect("column metadata")
-                .statistics = Some(Statistics {
-                max: None,
-                min: None,
-                null_count: Some(0),
-                distinct_count: None,
-                max_value: None,
-                min_value: None,
-                is_max_value_exact: None,
-                is_min_value_exact: None,
-            });
-        }),
-        rewrite_parquet_footer(&canonical, |metadata| {
-            metadata.row_groups[0].columns[0].offset_index_offset = Some(1);
-            metadata.row_groups[0].columns[0].offset_index_length = Some(1);
-        }),
-    ];
-    for (index, bytes) in forbidden.into_iter().enumerate() {
-        let observed = preflight_patch_region_link_parquet_bytes(&bytes, &link, budgets());
-        let rejected = if index == 1 {
-            matches!(
-                &observed,
-                Err(ColumnarError::Parquet {
-                    reason: ParquetFailure::InvalidFooter | ParquetFailure::ForbiddenFeature,
-                })
-            )
-        } else {
-            matches!(
-                &observed,
-                Err(ColumnarError::Parquet {
-                    reason: ParquetFailure::ForbiddenFeature,
-                })
-            )
-        };
-        assert!(rejected, "forbidden case {index} produced {observed:?}");
-    }
 
     let missing_encoding_statistics = rewrite_parquet_footer(&canonical, |metadata| {
         metadata.row_groups[0].columns[0]

@@ -2,7 +2,7 @@ use arrow::datatypes::Schema;
 use marklab_parquet::WriterProperties;
 
 use crate::columnar::{
-    multiscale::matrix::{matrix_metadata, validate_matrix_domain, MultiscaleMatrixTable},
+    multiscale::matrix::{matrix_metadata, MultiscaleMatrixTable},
     parquet::profile::profile_properties,
     ColumnarError,
 };
@@ -25,7 +25,6 @@ pub(in crate::columnar::parquet) fn schema(
 pub(in crate::columnar::parquet) fn writer_properties(
     table: &dyn MultiscaleMatrixTable,
 ) -> Result<WriterProperties, ColumnarError> {
-    validate_matrix_domain(table)?;
     let metadata = matrix_metadata(SpatialPhysicalEncoding::Parquet, table)?;
     Ok(profile_properties(table.profile().parquet_root(), metadata))
 }

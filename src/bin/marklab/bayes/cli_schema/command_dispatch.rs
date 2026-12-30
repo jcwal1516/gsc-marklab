@@ -82,7 +82,7 @@ pub(crate) fn run_cli(command: BayesCommand) -> Result<(), CliError> {
             }
             HierarchyCommands::HierarchicalNormalSbc(args) => hierarchical_sbc::run(args),
             HierarchyCommands::MetaAnalysis(args) => meta_analysis::run(args),
-                    HierarchyCommands::GaussianCrossedNestedHierarchy(args) => gaussian_crossed_nested_hierarchy::run_command(*args),
+                    HierarchyCommands::GaussianCrossedNestedHierarchy(args) => gaussian_crossed_nested_hierarchy::run(*args),
             HierarchyCommands::HurdleBetaBinomialGroup(args) => hurdle_beta_binomial_group::run(*args),
             HierarchyCommands::NonproportionalOrdinalGroupSite(args) => nonproportional_ordinal_group_site::run(*args),
             HierarchyCommands::OrdinalGroup(args) => ordinal_group::run(*args),

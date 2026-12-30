@@ -75,31 +75,31 @@ pub(crate) struct EntropicSoftAssignmentArgs {
 pub(crate) struct FgwArgs {
     /// JSON with source and target supports and row-major source and target structure matrices.
     #[arg(long)]
-    pub(in crate::bayes) input: PathBuf,
+    pub(crate) input: PathBuf,
     /// Weight of feature cost. Structural cost receives 1 − alpha.
     #[arg(long)]
-    pub(in crate::bayes) alpha: f64,
+    pub(crate) alpha: f64,
     /// Entropy regularization strength of the transport objective.
     #[arg(long)]
-    pub(in crate::bayes) epsilon: f64,
+    pub(crate) epsilon: f64,
     /// Scale applied to feature dissimilarities in the transport objective.
     #[arg(long)]
-    pub(in crate::bayes) feature_scale: f64,
+    pub(crate) feature_scale: f64,
     /// Scale applied to structural dissimilarities in the transport objective.
     #[arg(long)]
-    pub(in crate::bayes) structure_scale: f64,
+    pub(crate) structure_scale: f64,
     /// Numerical tolerance used by the algorithm.
     #[arg(long)]
-    pub(in crate::bayes) tolerance: f64,
+    pub(crate) tolerance: f64,
     /// Upper bound on iterations.
     #[arg(long)]
-    pub(in crate::bayes) maximum_iterations: u32,
+    pub(crate) maximum_iterations: u32,
     /// Maximum worker execution time in seconds.
     #[arg(long)]
-    pub(in crate::bayes) timeout_seconds: u64,
+    pub(crate) timeout_seconds: u64,
     /// Destination for the analysis output.
     #[arg(long)]
-    pub(in crate::bayes) out: PathBuf,
+    pub(crate) out: PathBuf,
 }
 
 #[derive(Debug, Args)]

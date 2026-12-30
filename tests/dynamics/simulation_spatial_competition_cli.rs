@@ -48,3 +48,29 @@ fn asymmetric_competition_records_species_a_exclusion() {
         .iter()
         .any(|event| event["species"] == "a"));
 }
+
+#[test]
+fn each_species_diffuses_at_its_own_rate() {
+    let result = run(
+        "simulate spatial-competition --diffusion-a-um2-per-time 0.25 \
+         --diffusion-b-um2-per-time 0.05 --growth-a-per-time 0 --growth-b-per-time 0 \
+         --carrying-a 1 --carrying-b 1 --competition-a-from-b 0 --competition-b-from-a 0 \
+         --treatment-a-per-time 0 --treatment-b-per-time 0 --final-time 0.1 --time-step 0.1 \
+         --extinction-threshold-fraction 0.1 --record-every-steps 1 --maximum-cell-species-steps 6",
+        "position_um,density_a,density_b\n0,1,1\n0.5,0,0\n1,0,0\n",
+    );
+    // D dt / h^2 is 0.1 for A and 0.02 for B. The boundary node loses twice that.
+    let expected = [(0.8, 0.96), (0.1, 0.02), (0.0, 0.0)];
+    let rows = result["final_state"].as_array().expect("state");
+    assert_eq!(rows.len(), expected.len());
+    for (row, (a, b)) in rows.iter().zip(expected) {
+        assert!(
+            (row["density_a"].as_f64().unwrap() - a).abs() < 1e-12,
+            "{row}"
+        );
+        assert!(
+            (row["density_b"].as_f64().unwrap() - b).abs() < 1e-12,
+            "{row}"
+        );
+    }
+}

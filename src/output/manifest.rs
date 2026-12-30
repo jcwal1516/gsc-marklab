@@ -47,7 +47,7 @@ pub(crate) struct RunManifestContext {
     pub(crate) execution: RunManifestExecution,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 struct RunManifestResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     case_id: Option<String>,
@@ -106,44 +106,14 @@ impl RunManifest {
                     timepoint: Some(result.timepoint.clone()),
                     protein: Some(result.protein.clone()),
                     status: Some(result.status),
-                    mark_label: None,
-                    status_flags: None,
-                    n_cells: None,
-                    n_marked: None,
-                    p_hat: None,
+                    ..Default::default()
                 },
                 result.timings.len(),
             ),
-            AnalysisResult::MarkedPrePost(_) => (
-                "marked_prepost",
-                RunManifestResult {
-                    case_id: None,
-                    timepoint: None,
-                    protein: None,
-                    status: None,
-                    mark_label: None,
-                    status_flags: None,
-                    n_cells: None,
-                    n_marked: None,
-                    p_hat: None,
-                },
-                0,
-            ),
-            AnalysisResult::MultimodalPrePost(_) => (
-                "multimodal_prepost",
-                RunManifestResult {
-                    case_id: None,
-                    timepoint: None,
-                    protein: None,
-                    status: None,
-                    mark_label: None,
-                    status_flags: None,
-                    n_cells: None,
-                    n_marked: None,
-                    p_hat: None,
-                },
-                0,
-            ),
+            AnalysisResult::MarkedPrePost(_) => ("marked_prepost", RunManifestResult::default(), 0),
+            AnalysisResult::MultimodalPrePost(_) => {
+                ("multimodal_prepost", RunManifestResult::default(), 0)
+            }
         };
         let (command, inputs, execution) = match context {
             Some(context) => (

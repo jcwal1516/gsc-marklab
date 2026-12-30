@@ -1,5 +1,7 @@
 #![cfg(feature = "cli")]
 
+use serde_json::json;
+
 use crate::support::{
     bayes_inputs::exact_window::{ipp_events, IPP, IPP_QUADRATURE, IPP_WINDOW},
     input_files::InputFiles,
@@ -21,7 +23,24 @@ fn weighted_exact_window_ipp_runs_fixed_prior_scale_grid() {
         result["format"],
         "marklab.arbitrary_window_ipp_prior_sensitivity"
     );
-    assert_eq!(result["scenarios"].as_array().unwrap().len(), 5);
+    let scenarios = result["scenarios"].as_array().unwrap().iter();
+    let priors = scenarios.map(|row| {
+        json!([
+            row["name"],
+            row["intercept_prior_sd"],
+            row["coefficient_prior_sd"]
+        ])
+    });
+    assert_eq!(
+        priors.collect::<Vec<_>>(),
+        [
+            json!(["baseline", 3.0, 2.0]),
+            json!(["intercept_sd_lower", 1.5, 2.0]),
+            json!(["intercept_sd_upper", 6.0, 2.0]),
+            json!(["coefficient_sd_lower", 3.0, 1.0]),
+            json!(["coefficient_sd_upper", 3.0, 4.0]),
+        ]
+    );
     assert_eq!(result["all_fits_complete"], true);
     assert_eq!(result["scenarios"][0]["backend"]["name"], "pymc");
     assert_eq!(result["scenarios"][0]["backend"]["version"], "6.3.0");

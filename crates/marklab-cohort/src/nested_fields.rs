@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use super::{
-    max_t_multiple_endpoint_step_down_permutation, CohortInferenceError, MaxTPermutationResult,
-    MaxTPermutationSpec, PatientEndpointVector,
+    max_t::complete_family, numeric::largest_magnitude, CohortInferenceError, MaxTCorrection,
+    MaxTPermutationResult, MaxTPermutationSpec, PatientEndpointVector,
 };
 
 const FIXED_MAXIMUM_PATIENTS: usize = 100_000;
@@ -296,8 +296,18 @@ pub fn execute_patient_nested_fields(
             values: patient.values.clone(),
         })
         .collect::<Vec<_>>();
-    let population_inference = max_t_multiple_endpoint_step_down_permutation(
+    // An uncompensated mean of n specimens has up to n times the rounding error of one value.
+    let magnitudes = (0..prepared.endpoints.len())
+        .map(|endpoint| {
+            largest_magnitude(prepared.nested_specimens.iter().map(|rows| {
+                rows.len() as f64 * largest_magnitude(rows.iter().map(|row| row[endpoint]))
+            }))
+        })
+        .collect();
+    let population_inference = complete_family(
         &max_t_patients,
+        Some(magnitudes),
+        None,
         &MaxTPermutationSpec {
             group_a: spec.group_a.clone(),
             group_b: spec.group_b.clone(),
@@ -305,6 +315,7 @@ pub fn execute_patient_nested_fields(
             seed: spec.seed,
             alpha: spec.alpha,
         },
+        MaxTCorrection::StepDown,
     )?;
     let stability = stability(&prepared.nested_specimens)?;
     let heldout = heldout(&prepared.patients, &spec.group_a, &spec.group_b)?;
@@ -594,6 +605,80 @@ mod tests {
         patient_nested_field_inference(&records, &spec)
             .expect("inference")
             .stability
+    }
+
+    #[test]
+    fn ties_survive_specimens_that_cancel_within_a_patient() {
+        // Each patient's two specimens straddle its mean, so both analyses compare the same
+        // tenths, but the nested means carry the rounding error of the larger specimens.
+        let endpoints = [
+            [0.7, 0.3, 0.8, 0.5, 0.1, 0.4, 0.2, 0.6],
+            [0.2, 0.8, 0.5, 0.6, 0.4, 0.7, 0.3, 0.1],
+        ];
+        let group = |patient: usize| if patient < 4 { "A" } else { "B" };
+        let records = (0..8)
+            .flat_map(|patient| {
+                [-700.3, 700.3]
+                    .into_iter()
+                    .enumerate()
+                    .flat_map(move |(specimen, shift)| {
+                        endpoints
+                            .into_iter()
+                            .enumerate()
+                            .map(move |(endpoint, values)| NestedFieldRecord {
+                                patient_id: format!("p{patient}"),
+                                specimen_id: format!("s{specimen}"),
+                                group: group(patient).into(),
+                                endpoint: format!("e{endpoint}"),
+                                value: values[patient] + shift,
+                            })
+                    })
+            })
+            .collect::<Vec<_>>();
+        let nested = patient_nested_field_inference(
+            &records,
+            &NestedFieldSpec {
+                group_a: "A".into(),
+                group_b: "B".into(),
+                permutations: 999,
+                seed: 41,
+                alpha: 0.05,
+                maximum_patients: 8,
+                maximum_specimens: 16,
+                maximum_endpoints: 2,
+                maximum_permutation_endpoint_evaluations: 16_000,
+                memory_budget_bytes: 1 << 20,
+            },
+        )
+        .expect("nested inference")
+        .population_inference;
+        let patients = (0..8)
+            .map(|patient| PatientEndpointVector {
+                patient_id: format!("p{patient}"),
+                group: group(patient).into(),
+                endpoints: vec!["e0".into(), "e1".into()],
+                values: endpoints.iter().map(|values| values[patient]).collect(),
+            })
+            .collect::<Vec<_>>();
+        let direct = crate::max_t_multiple_endpoint_step_down_permutation(
+            &patients,
+            &MaxTPermutationSpec {
+                group_a: "A".into(),
+                group_b: "B".into(),
+                permutations: 999,
+                seed: 41,
+                alpha: 0.05,
+            },
+        )
+        .expect("patient inference");
+        let p_values = |result: &MaxTPermutationResult| {
+            result
+                .endpoints
+                .iter()
+                .map(|endpoint| endpoint.adjusted_p_value)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(p_values(&nested), p_values(&direct));
     }
 
     #[test]

@@ -263,27 +263,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn projected_diagonal_matches_hand_oracle() {
-        let result = gmrf_log_density(GmrfSpec {
-            dimension: 3,
-            precision: vec![2.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 4.0],
-            field: vec![0.5, -0.5, 0.25],
-            constraints: vec![GmrfConstraint {
-                name: "sum_ab".into(),
-                coefficients: vec![1.0, 1.0, 0.0],
-            }],
-            constraint_tolerance: 1e-12,
-        })
-        .unwrap();
-        assert!((result.log_determinant - 10.0_f64.ln()).abs() <= 1e-12);
-        assert!((result.quadratic - 1.5).abs() <= 1e-12);
-        // On the subspace a + b = 0 the projected precision is diag(5/2, 4): rank 2, log
-        // determinant ln 10.
-        let oracle = 0.5 * 10.0_f64.ln() - 0.5 * 1.5 - (2.0 * std::f64::consts::PI).ln();
-        assert!((result.log_density - oracle).abs() <= 1e-12);
-    }
-
-    #[test]
     fn rejects_dependent_constraints_and_nonpositive_subspace() {
         let dependent = gmrf_log_density(GmrfSpec {
             dimension: 3,

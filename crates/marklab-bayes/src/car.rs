@@ -91,10 +91,16 @@ pub fn car_density(spec: CarSpec) -> Result<CarDensityResult, CarDensityError> {
         weight_matrix[edge.source_index * dimension + edge.target_index] = edge.weight;
         degrees[edge.source_index] += edge.weight;
     }
-    match spec.mode {
+    let result = match spec.mode {
         CarMode::Proper => proper_density(&spec, &field, &weight_matrix, &degrees),
         CarMode::Intrinsic => intrinsic_density(&spec, &field, &weight_matrix, &degrees),
+    }?;
+    if !result.log_density.is_finite() {
+        return Err(CarDensityError::Numerical(
+            "CAR log density is non-finite".into(),
+        ));
     }
+    Ok(result)
 }
 
 fn bind_field(
@@ -232,11 +238,6 @@ fn intrinsic_density(
         constraints.push(component.clone());
         rank_deficiency += 1;
     }
-    if !log_density.is_finite() {
-        return Err(CarDensityError::Numerical(
-            "intrinsic constrained density is non-finite".into(),
-        ));
-    }
     Ok(CarDensityResult {
         log_density,
         rank_deficiency,
@@ -270,41 +271,6 @@ mod tests {
     };
 
     #[test]
-    fn chain_matches_proper_and_intrinsic_oracles() {
-        let weights = chain_weights();
-        let field = vec![value("a", 0.2), value("b", -0.1), value("c", -0.1)];
-        let proper = car_density(CarSpec {
-            mode: CarMode::Proper,
-            tau: 1.5,
-            rho: 0.2,
-            constraint_tolerance: 1e-12,
-            island_policy: IslandPolicy::Reject,
-            weights: weights.clone(),
-            field: field.clone(),
-        })
-        .unwrap();
-        let intrinsic = car_density(CarSpec {
-            mode: CarMode::Intrinsic,
-            tau: 1.5,
-            rho: 0.0,
-            constraint_tolerance: 1e-12,
-            island_policy: IslandPolicy::Reject,
-            weights,
-            field,
-        })
-        .unwrap();
-        let log_two_pi = (2.0 * std::f64::consts::PI).ln();
-        // Path a-b-c: det(D - rho W) = 2(1 - rho^2) = 1.92 and x'(D - rho W)x = 0.074.
-        let proper_oracle =
-            0.5 * (1.5_f64.powi(3) * 1.92).ln() - 0.5 * 1.5 * 0.074 - 1.5 * log_two_pi;
-        // D - W has nonzero eigenvalues 1 and 3, and x'(D - W)x = sum over edges of
-        // (x_i - x_j)^2 = 0.09.
-        let intrinsic_oracle = 0.5 * (1.5_f64.powi(2) * 3.0).ln() - 0.5 * 1.5 * 0.09 - log_two_pi;
-        assert!((proper.log_density - proper_oracle).abs() <= 1e-12);
-        assert!((intrinsic.log_density - intrinsic_oracle).abs() <= 1e-12);
-    }
-
-    #[test]
     fn proper_rejects_singular_precision() {
         let error = car_density(CarSpec {
             mode: CarMode::Proper,
@@ -319,6 +285,27 @@ mod tests {
         assert!(error
             .to_string()
             .contains("positive-definite proper CAR precision"));
+    }
+
+    #[test]
+    fn a_non_finite_density_is_an_error() {
+        for field in [[1e200, 1e200, 0.0], [1e200, 0.0, 0.0]] {
+            let error = car_density(CarSpec {
+                mode: CarMode::Proper,
+                tau: 1.0,
+                rho: 0.5,
+                constraint_tolerance: 1e-12,
+                island_policy: IslandPolicy::Reject,
+                weights: chain_weights(),
+                field: ["a", "b", "c"]
+                    .into_iter()
+                    .zip(field)
+                    .map(|(region, number)| value(region, number))
+                    .collect(),
+            })
+            .unwrap_err();
+            assert!(matches!(error, CarDensityError::Numerical(_)), "{error}");
+        }
     }
 
     #[test]

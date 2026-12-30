@@ -168,7 +168,11 @@ impl PiecewiseCompartmentPairCorrelationConfig {
         intensity: PiecewiseCompartmentSpatialConfig,
         pair_bandwidth_um: f64,
     ) -> Result<Self, InhomogeneousSpatialError> {
-        validate_pair_bandwidth(intensity.radii_um(), pair_bandwidth_um)?;
+        validate_pair_bandwidth(
+            intensity.radii_um(),
+            pair_bandwidth_um,
+            InhomogeneousSpatialError::InvalidConfig,
+        )?;
         Ok(Self {
             intensity,
             pair_bandwidth_um,

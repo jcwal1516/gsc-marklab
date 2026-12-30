@@ -8,12 +8,13 @@ use marklab_bayes::FitState;
 
 use super::arbitrary_window_ipp::{
     ArbitraryWindowLimitArgs, ArbitraryWindowMembershipInputArgs, ArbitraryWindowPriorArgs,
+    DrawNodeWorkArgs, TotalDrawNodeWorkArgs,
 };
 use super::arbitrary_window_lgcp_fit;
 use super::arbitrary_window_lgcp_fit::{LgcpFieldArgs, LgcpPredictionArgs};
 use super::publish_json;
 use super::CliError;
-use super::PosteriorSamplingArgs;
+use super::NutsArgs;
 use marklab_core::backend::ClaimStatus;
 use marklab_core::vocabulary::StatisticalUnit;
 
@@ -48,12 +49,11 @@ pub(crate) struct Arguments {
     #[command(flatten)]
     field: LgcpFieldArgs,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    nuts: NutsArgs,
     #[command(flatten)]
     limits: ArbitraryWindowLimitArgs,
-    /// Upper bound on total draw node work.
-    #[arg(long)]
-    maximum_total_draw_node_work: u64,
+    #[command(flatten)]
+    total_work: TotalDrawNodeWorkArgs,
     #[command(flatten)]
     prediction: LgcpPredictionArgs,
     /// Smallest standardized posterior change considered material.
@@ -70,8 +70,8 @@ pub(crate) struct Arguments {
 pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
     if !arguments.material_standardized_shift.is_finite()
         || arguments.material_standardized_shift <= 0.0
-        || arguments.maximum_total_draw_node_work == 0
-        || arguments.maximum_total_draw_node_work > 100_000_000
+        || arguments.total_work.maximum_total_draw_node_work == 0
+        || arguments.total_work.maximum_total_draw_node_work > 100_000_000
     {
         return Err(CliError::Input(
             "arbitrary-window LGCP quadrature sensitivity controls are invalid".into(),
@@ -109,7 +109,12 @@ pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
                 field: arguments.field.clone(),
                 nuts: arguments.nuts.clone(),
                 limits: arguments.limits.clone(),
-                maximum_draw_node_work: arguments.maximum_total_draw_node_work,
+                draw_work: DrawNodeWorkArgs {
+                    maximum_draw_node_work: arguments
+                        .total_work
+                        .maximum_total_draw_node_work
+                        .min(arbitrary_window_lgcp_fit::MAXIMUM_DRAW_NODE_WORK),
+                },
                 prediction: arguments.prediction.clone(),
                 timeout_seconds: arguments.timeout_seconds,
                 out: std::path::PathBuf::new(),
@@ -131,10 +136,10 @@ pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
     });
     let total_draw_node_work = total_draw_node_work
         .ok_or_else(|| CliError::Input("LGCP quadrature work overflows".into()))?;
-    if total_draw_node_work > arguments.maximum_total_draw_node_work {
+    if total_draw_node_work > arguments.total_work.maximum_total_draw_node_work {
         return Err(CliError::Input(format!(
             "LGCP quadrature work exceeds maximum: {total_draw_node_work} > {}",
-            arguments.maximum_total_draw_node_work
+            arguments.total_work.maximum_total_draw_node_work
         )));
     }
     let mut fits = Vec::with_capacity(prepared.len());
@@ -204,4 +209,59 @@ pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
             claim_status: ClaimStatus::ExperimentalQuadratureSensitivity,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write as _;
+
+    use crate::command_tree::tests::run_line;
+
+    #[test]
+    fn the_total_budget_may_exceed_the_limit_of_one_fit() {
+        let directory = tempfile::tempdir().unwrap();
+        let write = |name: &str, contents: &str| {
+            std::fs::write(directory.path().join(name), contents).unwrap();
+        };
+        write(
+            "window",
+            r#"{"type":"MultiPolygon","coordinates":[[[[0,0],[1,0],[1,1],[0,1],[0,0]]]]}"#,
+        );
+        write(
+            "events",
+            "event_id,x_um,y_um,covariate,offset\ne,0.5,0.5,0.5,0\n",
+        );
+        write("membership", "event_id,quadrature_node_id\ne,n0\n");
+        for side in [4, 5, 6] {
+            let mut nodes = String::from("node_id,x_um,y_um,weight_um2,covariate,offset\n");
+            for node in 0..side * side {
+                let [x, y] = [node % side, node / side].map(|k| (k as f64 + 0.5) / side as f64);
+                let weight = 1.0 / (side * side) as f64;
+                writeln!(nodes, "n{node},{x},{y},{weight},{x},0").unwrap();
+            }
+            write(&format!("nodes{side}"), &nodes);
+        }
+        // 4 chains x 5000 draws x (16 + 25 + 36) nodes; the largest fit needs 720000.
+        for (budget, error) in [
+            (1_500_000, "work exceeds maximum: 1540000 > 1500000"),
+            (700_000, "draw-node work exceeds maximum: 720000 > 700000"),
+        ] {
+            let line = format!(
+                "bayes arbitrary-window-lgcp-quadrature-sensitivity --events @events \
+                 --window @window --coarse-event-membership @membership \
+                 --coarse-quadrature @nodes4 --intermediate-event-membership @membership \
+                 --intermediate-quadrature @nodes5 --baseline-event-membership @membership \
+                 --baseline-quadrature @nodes6 --intercept-prior-mean 0 --intercept-prior-sd 1 \
+                 --coefficient-prior-mean 0 --coefficient-prior-sd 1 --field-amplitude 0.1 \
+                 --field-length-scale-um 1 --jitter 0.000001 --chains 4 --tune 1000 \
+                 --draws 5000 --target-accept 0.9 --seed 1 --maximum-events 1 \
+                 --maximum-quadrature-nodes 36 --maximum-total-draw-node-work {budget} \
+                 --prediction-replicates 8 --prediction-seed 2 --maximum-predictive-points 100 \
+                 --neighbor-radius-um 0.3 --maximum-neighbor-pairs 1000 \
+                 --material-standardized-shift 1 --timeout-seconds 1 --out @out"
+            );
+            let actual = run_line(directory.path(), &line).unwrap_err();
+            assert!(actual.contains(error), "{actual}");
+        }
+    }
 }

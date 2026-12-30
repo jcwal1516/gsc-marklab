@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{
     comparison::{
         margin_assessment::curve_margin_assessment,
-        pooled_bin_difference::pooled_bin_difference_diagnostic, result::CurveComparisonAnalysis,
+        pooled_bin_difference::pooled_bin_difference_diagnostic,
     },
     output::{CrossInteractionCurve, CurveComparisonMethod, CurveComparisonResult},
 };
@@ -137,14 +137,13 @@ fn curve_comparison_error(
     metric: &str,
     interpretation: String,
 ) -> CurveComparisonResult {
-    CurveComparisonAnalysis::insufficient_data(
+    CurveComparisonResult::insufficient_data(
         comparison_name,
         CurveComparisonMethod::Unavailable,
         metric,
         None,
         interpretation,
     )
-    .into_output()
 }
 
 fn cross_curve_map(

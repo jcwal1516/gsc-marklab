@@ -1,9 +1,7 @@
-use std::path::PathBuf;
-
 use marklab_bayes::{
-    json_sha256, sha256_hex, NutsSamplingSpec, SpatialCoefficientInputIdentity,
-    SpatialCoefficientObservation, SpatialVaryingCoefficientSpec,
-    SpatialVaryingCoefficientWorkerRequest, SpatialVaryingCoefficientWorkerResult,
+    json_sha256, sha256_hex, SpatialCoefficientInputIdentity, SpatialCoefficientObservation,
+    SpatialVaryingCoefficientSpec, SpatialVaryingCoefficientWorkerRequest,
+    SpatialVaryingCoefficientWorkerResult,
 };
 
 use super::cli_schema::SpatialVaryingCoefficientArgs;
@@ -94,9 +92,14 @@ impl Prepared {
     }
 }
 
-pub(super) fn run(args: SpatialVaryingCoefficientArgs) -> Result<(), CliError> {
+pub(super) fn run(mut args: SpatialVaryingCoefficientArgs) -> Result<(), CliError> {
+    let output_path = std::mem::take(&mut args.out);
+    publish_json(&output_path, &execute(&prepare(args)?)?)
+}
+
+pub(crate) fn prepare(args: SpatialVaryingCoefficientArgs) -> Result<Prepared, CliError> {
     let SpatialVaryingCoefficientArgs {
-        input,
+        input: input_path,
         global_predictor_name,
         spatial_predictor_name,
         intercept_prior_mean,
@@ -106,60 +109,10 @@ pub(super) fn run(args: SpatialVaryingCoefficientArgs) -> Result<(), CliError> {
         length_scale_prior_sd_um,
         known_noise_sd,
         jitter,
-        timeout_seconds,
-        out,
         nuts,
+        timeout_seconds,
+        out: _,
     } = args;
-    let input_path = input;
-    let sampling = nuts.spec();
-    let output_path = out;
-    let prepared = prepare(Parameters {
-        input_path,
-        global_predictor_name,
-        spatial_predictor_name,
-        intercept_prior_mean,
-        intercept_prior_sd,
-        coefficient_prior_sd,
-        amplitude_prior_sd,
-        length_scale_prior_sd_um,
-        known_noise_sd,
-        jitter,
-        sampling,
-        timeout_seconds,
-    })?;
-    publish_json(&output_path, &execute(&prepared)?)
-}
-
-pub(crate) struct Parameters {
-    pub(crate) input_path: PathBuf,
-    pub(crate) global_predictor_name: String,
-    pub(crate) spatial_predictor_name: String,
-    pub(crate) intercept_prior_mean: f64,
-    pub(crate) intercept_prior_sd: f64,
-    pub(crate) coefficient_prior_sd: f64,
-    pub(crate) amplitude_prior_sd: f64,
-    pub(crate) length_scale_prior_sd_um: f64,
-    pub(crate) known_noise_sd: f64,
-    pub(crate) jitter: f64,
-    pub(crate) sampling: NutsSamplingSpec,
-    pub(crate) timeout_seconds: u64,
-}
-
-pub(crate) fn prepare(parameters: Parameters) -> Result<Prepared, CliError> {
-    let Parameters {
-        input_path,
-        global_predictor_name,
-        spatial_predictor_name,
-        intercept_prior_mean,
-        intercept_prior_sd,
-        coefficient_prior_sd,
-        amplitude_prior_sd,
-        length_scale_prior_sd_um,
-        known_noise_sd,
-        jitter,
-        sampling,
-        timeout_seconds,
-    } = parameters;
     let observations =
         read_observations(&input_path, &global_predictor_name, &spatial_predictor_name)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
@@ -177,7 +130,7 @@ pub(crate) fn prepare(parameters: Parameters) -> Result<Prepared, CliError> {
             jitter,
             observations,
         },
-        sampling,
+        nuts.spec(),
         identity.environment_lock_sha256,
         identity.worker_sha256,
         timeout_seconds,

@@ -123,7 +123,7 @@ fn multiscale_kernel_is_bounded_then_replays_exact_direct_bytes() {
         &[&input, &weights],
         configuration,
     );
-    assert_eq!(identity["scheduler_output_limit_bytes"], 1024 * 1024);
+    assert_eq!(identity["scheduler_output_limit_bytes"], 128 * 1024 * 1024);
     let execution_policy = b"serial;caller-prespecified-positive-sum-one-scales;drop-one-scale-sensitivity;base_kernel=linear;kernel_scale_bits=none;sample_a=a;sample_b=b;maximum_summaries=4;maximum_dimension=2;maximum_component_scale_visits=4;memory_budget_mib=8";
     assert_eq!(
         identity["execution_policy_digest"],

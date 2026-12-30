@@ -5,15 +5,17 @@ use marklab_project::{ArtifactRecord, LocalArtifactStore, TableFormat, VerifiedR
 
 use crate::{
     table::EmbeddingQcAccumulator, CellEmbeddingRowLink, CellEmbeddingTable, EmbeddingQcSummary,
-    EmbeddingStatus, ExpectedCellSet, VerifiedCellEmbeddingArtifactGraph,
-    VerifiedCellEmbeddingTableArtifact,
+    ExpectedCellSet, VerifiedCellEmbeddingArtifactGraph, VerifiedCellEmbeddingTableArtifact,
 };
 
 use super::{
     super::{
         admission::{admit_cell_embedding_record, CellEmbeddingRecordProfile},
         estimate_materialized_table_bytes,
-        stock::{visit_cell_embedding_batch, CellBatchFailures},
+        stock::{
+            materialize_cell_table, scan_cell_table, visit_cell_embedding_batch, CellBatchFailures,
+            CellRowVisitor,
+        },
         ArrowIpcFailure, CellEmbeddingTablePhysicalBindings, ColumnarError,
         EmbeddingColumnarBudgets,
     },
@@ -42,6 +44,12 @@ const FAILURES: CellBatchFailures = CellBatchFailures {
     },
     component: ColumnarError::Arrow {
         reason: ArrowIpcFailure::InvalidComponent,
+    },
+    row_count: ColumnarError::Arrow {
+        reason: ArrowIpcFailure::InvalidRowCount,
+    },
+    logical_digest: ColumnarError::Arrow {
+        reason: ArrowIpcFailure::LogicalDigestMismatch,
     },
 };
 
@@ -330,62 +338,24 @@ fn materialize_cell_embedding_table_arrow<R: Read + Seek>(
         .ok_or(ColumnarError::SizeOverflow)?;
     enforce_retained_budget(peak_retained_bytes, budgets)?;
 
-    let component_count = expected
-        .cells()
-        .len()
-        .checked_mul(usize::try_from(manifest_dimension).map_err(|_| ColumnarError::SizeOverflow)?)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let component_bytes = component_count
-        .checked_mul(size_of::<f32>())
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let mut values = Vec::new();
-    values
-        .try_reserve_exact(component_count)
-        .map_err(|_| ColumnarError::AllocationFailed {
-            requested: component_bytes,
-        })?;
-    let status_bytes = expected
-        .cells()
-        .len()
-        .checked_mul(size_of::<EmbeddingStatus>())
-        .ok_or(ColumnarError::SizeOverflow)?;
-    let mut statuses = Vec::new();
-    statuses
-        .try_reserve_exact(expected.cells().len())
-        .map_err(|_| ColumnarError::AllocationFailed {
-            requested: status_bytes,
-        })?;
-
-    visit_cell_embedding_table_arrow(
-        source,
+    materialize_cell_table(
         expected,
-        row_link,
-        bindings,
+        graph,
         manifest_dimension,
-        |_, status, vector| {
-            statuses.push(status);
-            values.extend_from_slice(vector);
-            Ok(())
+        declared_logical_digest,
+        budgets,
+        FAILURES,
+        |visit| {
+            visit_cell_embedding_table_arrow(
+                source,
+                expected,
+                row_link,
+                bindings,
+                manifest_dimension,
+                visit,
+            )
         },
-    )?;
-    if values.len() != component_count || statuses.len() != expected.cells().len() {
-        return Err(arrow_failure(ArrowIpcFailure::InvalidRowCount));
-    }
-    let table = CellEmbeddingTable::from_physical_values(
-        manifest_dimension,
-        expected,
-        graph.expected_cells_artifact_id,
-        graph.provenance_artifact_id,
-        graph.row_link_logical_digest,
-        Some(statuses),
-        values,
-        budgets.maximum_retained_bytes(),
     )
-    .map_err(|error| FAILURES.table_construction(error))?;
-    if table.qc_summary().logical_digest() != declared_logical_digest {
-        return Err(arrow_failure(ArrowIpcFailure::LogicalDigestMismatch));
-    }
-    Ok(table)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -406,51 +376,26 @@ fn scan_cell_embedding_table_arrow<R: Read + Seek>(
         .and_then(|value| value.checked_add(size_of::<EmbeddingQcAccumulator>()))
         .ok_or(ColumnarError::SizeOverflow)?;
     enforce_retained_budget(retained, budgets)?;
-    let mut accumulator = EmbeddingQcAccumulator::new(
-        graph.expected_cells_artifact_id,
-        graph.provenance_artifact_id,
-        graph.row_link_logical_digest,
-        dimension,
-        expected.cells().len(),
-    )
-    .map_err(|error| FAILURES.table_construction(error))?;
-    visit_cell_embedding_table_arrow(
-        source,
+    scan_cell_table(
         expected,
-        row_link,
-        bindings,
+        graph,
         dimension,
-        |cell_id, status, vector| {
-            accumulator
-                .push(
-                    cell_id,
-                    status,
-                    (status == EmbeddingStatus::Present).then_some(vector),
-                )
-                .map_err(|error| FAILURES.table_construction(error))
+        declared_logical_digest,
+        FAILURES,
+        |visit| {
+            visit_cell_embedding_table_arrow(source, expected, row_link, bindings, dimension, visit)
         },
-    )?;
-    let summary = accumulator
-        .finish()
-        .map_err(|error| FAILURES.table_construction(error))?;
-    if summary.logical_digest() != declared_logical_digest {
-        return Err(arrow_failure(ArrowIpcFailure::LogicalDigestMismatch));
-    }
-    Ok(summary)
+    )
 }
 
-fn visit_cell_embedding_table_arrow<R, F>(
+fn visit_cell_embedding_table_arrow<R: Read + Seek>(
     source: R,
     expected: &ExpectedCellSet,
     row_link: &CellEmbeddingRowLink,
     bindings: CellEmbeddingTablePhysicalBindings,
     dimension: u32,
-    mut visit: F,
-) -> Result<(), ColumnarError>
-where
-    R: Read + Seek,
-    F: FnMut(&marklab_data::CellId, EmbeddingStatus, &[f32]) -> Result<(), ColumnarError>,
-{
+    mut visit: CellRowVisitor<'_>,
+) -> Result<(), ColumnarError> {
     let mut reader = FileReaderBuilder::new()
         .with_max_footer_fb_depth(8)
         .with_max_footer_fb_tables(32)

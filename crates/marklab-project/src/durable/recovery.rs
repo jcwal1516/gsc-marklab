@@ -5,15 +5,12 @@ use crate::LocalArtifactStore;
 use super::{
     api::{DurableProjectLimits, DurableRecoveryAction},
     execution::record_from_entry,
-    layout::{path_exists, read_bounded, remove_pending},
+    layout::remove_pending,
     state::{
-        append_execution, execution_digest, head_for_execution, ledger_byte_len,
-        validate_execution, write_head,
+        append_execution, execution_digest, head_for_execution, ledger_byte_len, read_pending,
+        write_head,
     },
-    wire::{
-        decode_canonical_pretty, ExecutionWire, PendingWire, ProjectHeadWire, FORMAT_VERSION,
-        PENDING_FORMAT, PENDING_PATH,
-    },
+    wire::{ExecutionWire, ProjectHeadWire},
     DurableProjectError,
 };
 
@@ -24,18 +21,9 @@ pub(super) fn recover_pending(
     head: &mut ProjectHeadWire,
     ledger: &mut Vec<ExecutionWire>,
 ) -> Result<DurableRecoveryAction, DurableProjectError> {
-    if !path_exists(root, PENDING_PATH)? {
+    let Some(pending) = read_pending(root, limits)? else {
         return Ok(DurableRecoveryAction::None);
-    }
-    let bytes = read_bounded(root, PENDING_PATH, limits.maximum_control_bytes)?;
-    let pending: PendingWire = decode_canonical_pretty(PENDING_PATH, &bytes)?;
-    if pending.format != PENDING_FORMAT || pending.version != FORMAT_VERSION {
-        return Err(DurableProjectError::UnsupportedVersion {
-            path: PENDING_PATH.to_owned(),
-            observed: pending.version,
-        });
-    }
-    validate_execution(&pending.execution)?;
+    };
     let (record, _) = record_from_entry(&pending.execution)?;
     store.verify(&record)?;
 

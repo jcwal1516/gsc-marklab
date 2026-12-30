@@ -112,7 +112,7 @@ pub(crate) struct CrossModalCovarianceArgs {
     #[arg(long)]
     pub(in crate::bayes) bins: PathBuf,
     /// Policy for centering observations before spatial estimation.
-    #[arg(long)]
+    #[arg(long, value_parser = ["global", "compartment_stratified"])]
     pub(in crate::bayes) mean_policy: String,
     /// Number of randomized label or residual assignments.
     #[arg(long)]
@@ -162,9 +162,9 @@ pub(crate) struct EmbeddingEnvelopeArgs {
     #[arg(long)]
     pub(in crate::bayes) bins: PathBuf,
     /// Spatial dependence curve to compare with the null envelope.
-    #[arg(long)]
+    #[arg(long, value_parser = ["vector_semivariogram"])]
     pub(in crate::bayes) curve: String,
-    /// Number of randomized label or residual assignments.
+    /// Number of within-stratum permutations of complete embedding rows.
     #[arg(long)]
     pub(in crate::bayes) permutations: u32,
     /// Significance level or excluded tail probability for the reported inference.
@@ -262,7 +262,7 @@ pub(crate) struct TestCellPatchComplementarityArgs {
     /// Candidate ridge penalties considered during predictive tuning.
     #[arg(long, value_delimiter = ',', required = true)]
     pub(crate) ridge_alphas: Vec<f64>,
-    /// Number of randomized label or residual assignments.
+    /// Number of random sign-flip assignments of the within-patient error differences.
     #[arg(long)]
     pub(crate) permutations: usize,
     /// Random seed for reproducible simulation or inference.
@@ -308,20 +308,20 @@ pub(crate) struct MultiscaleEmbeddingKernelArgs {
 pub(crate) struct RetrieveAnalogousRegionsArgs {
     /// Reference regions to search for nearest neighbors.
     #[arg(long)]
-    pub(in crate::bayes) training: PathBuf,
+    pub(crate) training: PathBuf,
     /// Query regions to compare with the reference embedding collection.
     #[arg(long)]
-    pub(in crate::bayes) query: PathBuf,
+    pub(crate) query: PathBuf,
     /// Number of neighboring regions to retrieve.
     #[arg(long)]
-    pub(in crate::bayes) k: u32,
+    pub(crate) k: u32,
     /// Exclusion rule: exclude_same_patient or exclude_same_patient_and_site.
     #[arg(long)]
-    pub(in crate::bayes) leakage_policy: String,
+    pub(crate) leakage_policy: String,
     /// Upper bound on component candidate visits.
     #[arg(long)]
-    pub(in crate::bayes) maximum_component_candidate_visits: u64,
+    pub(crate) maximum_component_candidate_visits: u64,
     /// Destination for the analysis output.
     #[arg(long)]
-    pub(in crate::bayes) out: PathBuf,
+    pub(crate) out: PathBuf,
 }

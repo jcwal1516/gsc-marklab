@@ -246,12 +246,12 @@ fn advance(phi: &mut [f64], spec: &LevelSetSpec, dt: f64) -> Result<(), Simulati
             } else if y + 1 == ny {
                 forward_y = backward_y;
             }
-            let curvature = curvature(&previous, x, y, spec);
-            let normal_speed = spec.normal_speed_um_per_time_row_major[index]
-                + spec.curvature_weight_um2_per_time * curvature;
+            let normal_speed = spec.normal_speed_um_per_time_row_major[index];
             let gradient =
                 godunov_gradient(normal_speed, backward_x, forward_x, backward_y, forward_y);
-            phi[index] = previous[index] - dt * normal_speed * gradient;
+            let smoothing =
+                spec.curvature_weight_um2_per_time * curvature_flow(&previous, x, y, spec);
+            phi[index] = previous[index] - dt * (normal_speed * gradient - smoothing);
         }
     }
     if phi.iter().any(|value| !value.is_finite()) {
@@ -271,7 +271,9 @@ fn godunov_gradient(speed: f64, bx: f64, fx: f64, by: f64, fy: f64) -> f64 {
     squared.sqrt()
 }
 
-fn curvature(phi: &[f64], x: usize, y: usize, spec: &LevelSetSpec) -> f64 {
+/// Curvature times the centered gradient norm. Unlike an upwind gradient, this product stays
+/// within the second differences where the gradient vanishes, as the CFL limit assumes.
+fn curvature_flow(phi: &[f64], x: usize, y: usize, spec: &LevelSetSpec) -> f64 {
     let nx = spec.grid_x as usize;
     let ny = spec.grid_y as usize;
     let xm = x.saturating_sub(1);
@@ -299,9 +301,13 @@ fn curvature(phi: &[f64], x: usize, y: usize, spec: &LevelSetSpec) -> f64 {
         / (dx_span * dy_span);
     let gradient_squared = gx * gx + gy * gy;
     if gradient_squared <= 1e-24 {
-        0.0
+        // At an extremum the tangent direction is undefined. The principal second derivative of
+        // smaller magnitude closes a shrinking disc and leaves a straight strip at rest.
+        let mean = (gxx + gyy) / 2.0;
+        let spread = ((gxx - gyy) / 2.0).hypot(gxy);
+        (mean.abs() - spread).max(0.0).copysign(mean)
     } else {
-        (gxx * gy * gy - 2.0 * gx * gy * gxy + gyy * gx * gx) / gradient_squared.powf(1.5)
+        (gxx * gy * gy - 2.0 * gx * gy * gxy + gyy * gx * gx) / gradient_squared
     }
 }
 

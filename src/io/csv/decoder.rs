@@ -3,7 +3,7 @@ use std::{fs::File, path::Path};
 use ::csv::StringRecord;
 
 use crate::{
-    bounded_file::{self, BoundedFileError, BoundedReader},
+    bounded_file::{BoundedFileError, BoundedReader},
     errors::{MarklabError, Result},
     io::{
         bounded_input_error,
@@ -12,16 +12,6 @@ use crate::{
 };
 
 use super::schema::CellRow;
-
-pub(super) fn visit_decoded_rows(
-    path: &Path,
-    maximum_bytes: u64,
-    visit: impl FnMut(DecodedCellRow<'_>, usize) -> Result<()>,
-) -> Result<()> {
-    let file = bounded_file::open(path, maximum_bytes)
-        .map_err(|error| bounded_input_error(path, "cell table", error))?;
-    visit_decoded_file(path, file, maximum_bytes, visit)
-}
 
 pub(crate) fn visit_decoded_file(
     path: &Path,
@@ -119,7 +109,7 @@ mod tests {
 
     use crate::errors::MarklabError;
 
-    use super::visit_decoded_rows;
+    use super::visit_decoded_file;
 
     #[test]
     fn csv_rows_are_visited_before_later_rows_are_decoded() {
@@ -133,7 +123,8 @@ not-a-number,1,0,case,post,MSH6,true,true\n",
         )
         .expect("write fixture");
 
-        let error = visit_decoded_rows(&path, u64::MAX, |_row, _row_number| {
+        let file = fs::File::open(&path).expect("open fixture");
+        let error = visit_decoded_file(&path, file, u64::MAX, |_row, _row_number| {
             Err(MarklabError::Compute("stop after first row".into()))
         })
         .expect_err("visitor should stop decoding");

@@ -23,7 +23,6 @@ impl StoredAnalysis for IsotropicPairCorrelationResult {
     const TEXTS: DocumentTexts = DocumentTexts {
         decoded: "isotropic pair-correlation",
         encoded: "isotropic g",
-        normalized: Some("isotropic g"),
         format_error: "format differs",
         workflow_error: "workflow identity invalid",
     };

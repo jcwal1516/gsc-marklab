@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::backend_versions::SCIPY_BACKEND;
 use crate::ClaimStatus;
 use crate::{
+    inhomogeneous_poisson::cell_index,
     model::{BackendContract, WORKER_REQUEST_FORMAT, WORKER_REQUEST_VERSION},
     BayesError, FitState, RectangularWindow, StraussPoint, WorkerBackend,
 };
@@ -253,11 +254,11 @@ fn build_resolution(
     let width = (window.xmax_um - window.xmin_um) / f64::from(grid_x);
     let height = (window.ymax_um - window.ymin_um) / f64::from(grid_y);
     let area = width * height;
+    let cell =
+        |point: &StraussPoint| cell_index(window, [grid_x, grid_y], [point.x_um, point.y_um]);
     let mut cell_counts = vec![0_u32; cells as usize];
     for point in points {
-        let ix = ((point.x_um - window.xmin_um) / width).floor() as usize;
-        let iy = ((point.y_um - window.ymin_um) / height).floor() as usize;
-        cell_counts[iy * grid_x as usize + ix] += 1;
+        cell_counts[cell(point)] += 1;
     }
     let row_count = points.len() as u64 + cells;
     let visits = row_count
@@ -270,9 +271,7 @@ fn build_resolution(
     }
     let mut rows = Vec::with_capacity(row_count as usize);
     for point in points {
-        let ix = ((point.x_um - window.xmin_um) / width).floor() as usize;
-        let iy = ((point.y_um - window.ymin_um) / height).floor() as usize;
-        let weight = area / f64::from(cell_counts[iy * grid_x as usize + ix] + 1);
+        let weight = area / f64::from(cell_counts[cell(point)] + 1);
         rows.push(make_row(
             format!("event:{}", point.point_id),
             "observed",

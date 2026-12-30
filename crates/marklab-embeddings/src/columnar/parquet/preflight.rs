@@ -7,15 +7,16 @@ use crate::ExpectedCellSet;
 
 use super::super::{
     enforce_file_budget, CellEmbeddingTablePhysicalBindings, ColumnarError,
-    EmbeddingColumnarBudgets, ParquetFailure,
+    EmbeddingColumnarBudgets,
 };
 
 mod file_metadata;
 mod footer;
-mod levels;
 mod pages;
 mod schema;
 
+use super::physical::parquet_failure;
+pub(super) use file_metadata::validate_cell_row_groups;
 pub(super) use footer::{
     declared_table_logical_digest_parquet_reader, estimate_raw_preflight_bytes,
     footer_compact_limits_with_metadata, preflight_cell_embedding_table_parquet_reader,
@@ -78,10 +79,6 @@ pub fn preflight_cell_embedding_table_parquet_bytes(
         bindings,
         budgets,
     )
-}
-
-fn parquet_failure(reason: ParquetFailure) -> ColumnarError {
-    ColumnarError::Parquet { reason }
 }
 
 #[cfg(test)]

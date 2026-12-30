@@ -50,6 +50,11 @@ geometry_limits!(TranslationSpatialLimits, maximum_csr_draws);
 geometry_limits!(InhomogeneousSpatialLimits, maximum_null_draws);
 geometry_limits!(PiecewiseCompartmentSpatialLimits, maximum_null_draws);
 
+/// Neighbor searches compare squared distances, so the square must be finite too.
+pub(crate) fn valid_radius(radius_um: f64) -> bool {
+    radius_um.is_finite() && radius_um > 0.0 && (radius_um * radius_um).is_finite()
+}
+
 pub(crate) fn valid_kl_radii(radii: &[f64]) -> bool {
     radii
         .iter()

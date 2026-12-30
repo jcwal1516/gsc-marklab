@@ -8,7 +8,7 @@ use super::replicated_arbitrary_window_lgcp_fit::ReplicatedWindowPriorArgs;
 use super::replicated_arbitrary_window_multitype_lgcp::{
     self, Args as FitArgs, MultitypeLgcpLevelArgs, MultitypeLgcpLimitArgs, Output as FitOutput,
 };
-use super::{publish_json, CliError, PosteriorSamplingArgs};
+use super::{publish_json, CliError, NutsArgs};
 use crate::input_file::read_regular_file;
 
 const MAXIMUM_RESULT_BYTES: u64 = 16 * 1_048_576;
@@ -28,7 +28,7 @@ pub(crate) struct Args {
     #[command(flatten)]
     field: LgcpFieldArgs,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    nuts: NutsArgs,
     #[command(flatten)]
     limits: MultitypeLgcpLimitArgs,
     /// Maximum worker execution time in seconds.

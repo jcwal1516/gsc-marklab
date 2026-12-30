@@ -8,6 +8,7 @@ use marklab_core::vocabulary::StatisticalUnit;
 
 use super::arbitrary_window_ipp::{
     ArbitraryWindowLimitArgs, ArbitraryWindowMembershipInputArgs, ArbitraryWindowPriorArgs,
+    DrawNodeWorkArgs, TotalDrawNodeWorkArgs,
 };
 use super::arbitrary_window_lgcp_fit::{
     execute, prepare, Arguments as FitArguments, LgcpFieldArgs, LgcpPredictionArgs,
@@ -15,7 +16,7 @@ use super::arbitrary_window_lgcp_fit::{
 use super::cross_backend::{fit_scenarios, scale_scenarios, total_work, HALF_TO_DOUBLE};
 use super::publish_json;
 use super::CliError;
-use super::PosteriorSamplingArgs;
+use super::NutsArgs;
 
 const LABEL: &str = "arbitrary-window LGCP";
 
@@ -28,12 +29,11 @@ pub(crate) struct Arguments {
     #[command(flatten)]
     field: LgcpFieldArgs,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    nuts: NutsArgs,
     #[command(flatten)]
     limits: ArbitraryWindowLimitArgs,
-    /// Upper bound on total draw node work.
-    #[arg(long)]
-    maximum_total_draw_node_work: u64,
+    #[command(flatten)]
+    total_work: TotalDrawNodeWorkArgs,
     #[command(flatten)]
     prediction: LgcpPredictionArgs,
     /// Smallest standardized posterior change considered material.
@@ -50,17 +50,19 @@ pub(crate) struct Arguments {
 pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
     let material_standardized_shift = arguments.material_standardized_shift;
     if !POSITIVE.contains(&material_standardized_shift)
-        || !(1..=100_000_000).contains(&arguments.maximum_total_draw_node_work)
+        || !(1..=100_000_000).contains(&arguments.total_work.maximum_total_draw_node_work)
     {
         return Err(CliError::Input(
             "arbitrary-window LGCP sensitivity threshold or work ceiling is invalid".into(),
         ));
     }
     let model = FitArguments {
-        maximum_draw_node_work: arguments
-            .nuts
-            .completed_draws()
-            .saturating_mul(arguments.limits.maximum_quadrature_nodes as u64),
+        draw_work: DrawNodeWorkArgs {
+            maximum_draw_node_work: arguments
+                .nuts
+                .completed_draws()
+                .saturating_mul(arguments.limits.maximum_quadrature_nodes as u64),
+        },
         inputs: arguments.inputs,
         priors: arguments.priors,
         field: arguments.field,
@@ -83,9 +85,9 @@ pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
     );
     let total_draw_node_work = total_work(
         LABEL,
-        model.maximum_draw_node_work,
+        model.draw_work.maximum_draw_node_work,
         scenarios.len(),
-        arguments.maximum_total_draw_node_work,
+        arguments.total_work.maximum_total_draw_node_work,
     )?;
     let fits = fit_scenarios(
         LABEL,

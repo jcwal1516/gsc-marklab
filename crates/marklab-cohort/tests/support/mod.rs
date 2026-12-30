@@ -3,6 +3,8 @@
 // Each test binary compiles this module and uses only part of it.
 #![allow(dead_code)]
 
+use std::cmp::Ordering;
+
 use marklab_cohort::{
     MaxTCorrection, PatientEndpointVector, PatientExchangeabilityBlock, PermutationAlternative,
 };
@@ -101,6 +103,20 @@ impl Shuffles<'_> {
     }
 }
 
+/// Order of two statistics, where a gap that only rounding can explain is a tie. The fixtures are
+/// small enough that every other gap is at least a thousand times larger, which this checks.
+pub fn compare(statistic: f64, observed: f64) -> Ordering {
+    let gap = (statistic - observed).abs() / (1.0 + observed.abs());
+    if statistic == observed || gap < 1e-11 {
+        return Ordering::Equal;
+    }
+    assert!(
+        gap > 1e-8,
+        "{statistic} against {observed} is neither a tie nor distinct"
+    );
+    statistic.total_cmp(&observed)
+}
+
 pub struct Tails {
     lower: usize,
     upper: usize,
@@ -115,11 +131,20 @@ impl Tails {
             permutations: 0,
         };
         for statistic in null {
-            tails.lower += usize::from(statistic <= observed);
-            tails.upper += usize::from(statistic >= observed);
+            tails.lower += usize::from(compare(statistic, observed).is_le());
+            tails.upper += usize::from(compare(statistic, observed).is_ge());
             tails.permutations += 1;
         }
         tails
+    }
+
+    /// Counts over exact integer fractions with positive denominators, so ties are never rounded.
+    pub fn count_exact(observed: (i128, i128), null: impl Iterator<Item = (i128, i128)>) -> Self {
+        let sign = null.map(|(numerator, denominator)| {
+            assert!(denominator > 0 && observed.1 > 0);
+            (numerator * observed.1 - observed.0 * denominator).signum() as f64
+        });
+        Self::count(0.0, sign)
     }
 
     pub fn p_value(&self, alternative: PermutationAlternative) -> f64 {
@@ -153,6 +178,28 @@ pub fn welch(values: &[f64], labels: &[bool]) -> f64 {
     let mean_b = mean(&b);
     (mean_a - mean_b)
         / (variance(&a, mean_a) / a.len() as f64 + variance(&b, mean_b) / b.len() as f64).sqrt()
+}
+
+/// Signed square of the Welch statistic for two equal groups, up to a factor that does not
+/// depend on the labels.
+pub fn exact_welch(values: &[i128], labels: &[bool]) -> (i128, i128) {
+    let group = |target| {
+        values
+            .iter()
+            .zip(labels)
+            .filter(move |(_, label)| **label == target)
+            .map(|(value, _)| *value)
+    };
+    let size = group(true).count() as i128;
+    assert_eq!(size, group(false).count() as i128);
+    let sum_a = group(true).sum::<i128>();
+    let sum_b = group(false).sum::<i128>();
+    let squares = values.iter().map(|value| value * value).sum::<i128>();
+    let difference = sum_a - sum_b;
+    (
+        difference * difference.abs(),
+        size * squares - sum_a * sum_a - sum_b * sum_b,
+    )
 }
 
 pub fn endpoint_welch(patients: &[PatientEndpointVector], labels: &[bool]) -> Vec<f64> {
@@ -209,7 +256,7 @@ pub fn max_t_adjustment(
         };
         let exceedances = null_rows
             .iter()
-            .filter(|row| maximum(row, compared) >= observed[*endpoint].abs())
+            .filter(|row| compare(maximum(row, compared), observed[*endpoint].abs()).is_ge())
             .count();
         let p_value = (exceedances as f64 + 1.0) / replicates;
         adjusted[*endpoint] = match correction {

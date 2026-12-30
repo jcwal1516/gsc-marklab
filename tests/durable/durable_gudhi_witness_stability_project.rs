@@ -36,6 +36,16 @@ fn witness_stability_replays_without_more_gudhi_executions() {
     let result = inputs.assert_replays("witness-persistence-stability");
     assert_eq!(result["format"], "marklab.witness_persistence_stability");
     assert_eq!(result["backend_executions"], 3);
+    let replicates = result["perturbations"]
+        .as_array()
+        .expect("replicate results");
+    assert_eq!(replicates.len(), 2);
+    for replicate in replicates {
+        assert!(
+            replicate["coverage_radius_change_um"].as_f64().unwrap() > 0.0,
+            "a perturbed replicate reused the original points: {replicate}"
+        );
+    }
 }
 
 #[test]

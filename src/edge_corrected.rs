@@ -1,4 +1,4 @@
-//! Callers own seed domains and storage estimates. Preserve summation order and work budgets.
+//! Callers own seed domains. Preserve summation order and work budgets.
 
 pub(crate) mod document;
 pub(crate) mod inference;
@@ -222,12 +222,14 @@ pub(crate) struct PreparedGeometry {
     pub(crate) logical_digest: String,
 }
 
-/// Translation must bound polygon overlap work before the estimator budgets storage.
-pub(crate) fn prepare_geometry<C: EdgeWeighting>(
+/// `P` is the curve point type that the storage estimate counts. Translation must bound polygon
+/// overlap work before the estimator budgets storage.
+pub(crate) fn prepare_geometry<C: EdgeWeighting, P>(
     pattern: &Pattern,
     window: &ObservationWindow2D,
     limits: C::Limits,
-    estimate: impl FnOnce() -> Option<usize>,
+    radii: usize,
+    simulations: usize,
 ) -> Result<PreparedGeometry, C::Error> {
     let points = pattern.len();
     if !has_complete_rows(pattern) {
@@ -240,7 +242,9 @@ pub(crate) fn prepare_geometry<C: EdgeWeighting>(
         return Err(C::point_limit(points, classical.maximum_points));
     }
     C::check_window(window, limits)?;
-    let estimated_storage_bytes = estimate().ok_or_else(C::overflow)?;
+    let estimated_storage_bytes =
+        retained_bytes::<C, P>(points, window, limits, radii, simulations)
+            .ok_or_else(C::overflow)?;
     if estimated_storage_bytes > classical.maximum_retained_bytes {
         return Err(C::storage_limit(
             estimated_storage_bytes,
@@ -260,7 +264,7 @@ pub(crate) fn prepare_geometry<C: EdgeWeighting>(
 }
 
 /// Coordinates, window, curves and envelope workspace alive during one analysis.
-pub(crate) fn retained_bytes<C: EdgeWeighting, P>(
+fn retained_bytes<C: EdgeWeighting, P>(
     points: usize,
     window: &ObservationWindow2D,
     limits: C::Limits,
@@ -530,6 +534,8 @@ pub(crate) struct CrossWork {
     pub(crate) counts: Vec<usize>,
     pub(crate) measure_sums: Vec<f64>,
     pub(crate) weighted_sums: Vec<f64>,
+    /// Weights of the same pairs under a unit kernel.
+    pub(crate) unit_sums: Vec<f64>,
 }
 
 pub(crate) fn estimate_cross<C: EdgeWeighting>(
@@ -544,6 +550,7 @@ pub(crate) fn estimate_cross<C: EdgeWeighting>(
         counts: vec![0; config.radii_um().len()],
         measure_sums: vec![0.0; config.radii_um().len()],
         weighted_sums: vec![0.0; config.radii_um().len()],
+        unit_sums: vec![0.0; config.radii_um().len()],
     };
     for pair in &plan.pairs {
         if codes[pair.source] != levels.0 || codes[pair.target] != levels.1 {
@@ -575,6 +582,7 @@ pub(crate) fn estimate_cross<C: EdgeWeighting>(
                 .ok_or(CategoricalCrossPairCorrelationError::SizeOverflow)?;
             work.measure_sums[index] += value;
             work.weighted_sums[index] += C::directed_weight(value, area, kernel);
+            work.unit_sums[index] += C::directed_weight(value, area, 1.0);
             if C::EVALUATIONS_PER_PAIR == 2
                 && (!work.measure_sums[index].is_finite() || !work.weighted_sums[index].is_finite())
             {

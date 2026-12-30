@@ -5,47 +5,22 @@ use crate::cli_error::CliError;
 pub(crate) fn read_rows(
     bytes: &[u8],
 ) -> Result<(Vec<EmbeddingEnvelopeRow>, Vec<String>), CliError> {
-    let mut reader = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .flexible(false)
-        .from_reader(bytes);
-    let headers = reader.headers()?.clone();
-    if headers.len() < 6
-        || headers.iter().take(4).collect::<Vec<_>>()
-            != ["object_id", "permutation_stratum", "x_um", "y_um"]
-    {
-        return Err(CliError::Input(
-            "embedding envelope input requires object_id,permutation_stratum,x_um,y_um and at least two embedding_* columns"
-                .into(),
-        ));
-    }
-    let feature_names = headers
-        .iter()
-        .skip(4)
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    let mut rows = Vec::new();
-    for record in reader.records() {
-        let record = record?;
-        let parse = |index: usize| {
-            record[index].parse::<f64>().map_err(|_| {
-                CliError::Input(format!(
-                    "embedding envelope numeric value in column {} is invalid",
-                    &headers[index]
-                ))
+    super::read_feature_rows(
+        bytes,
+        &["object_id", "permutation_stratum", "x_um", "y_um"],
+        2,
+        "embedding envelope input requires object_id,permutation_stratum,x_um,y_um and at least two embedding_* columns",
+        "embedding envelope numeric value in column",
+        |row| {
+            Ok(EmbeddingEnvelopeRow {
+                object_id: row.text(0),
+                permutation_stratum: row.text(1),
+                x_um: row.number(2)?,
+                y_um: row.number(3)?,
+                embedding: row.features()?,
             })
-        };
-        rows.push(EmbeddingEnvelopeRow {
-            object_id: record[0].to_owned(),
-            permutation_stratum: record[1].to_owned(),
-            x_um: parse(2)?,
-            y_um: parse(3)?,
-            embedding: (4..record.len())
-                .map(parse)
-                .collect::<Result<Vec<_>, _>>()?,
-        });
-    }
-    Ok((rows, feature_names))
+        },
+    )
 }
 
 pub(crate) fn map_error(error: EmbeddingEnvelopeError) -> CliError {

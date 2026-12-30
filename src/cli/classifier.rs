@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    io::{BufReader, Read},
     path::{Path, PathBuf},
 };
 
@@ -10,15 +9,18 @@ use marklab_prediction::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::feature_table::{read_feature_table, write_new_json, FeatureTable};
+use super::{
+    feature_table::{read_feature_table, write_new_json, FeatureTable},
+    simulate::{read_input, read_large_json},
+};
 use crate::{
-    bounded_file::{self, BoundedFileError, BoundedReader},
     common::{bounded_label, identifier_error},
+    output::require_new_outputs,
     MarklabError, Result,
 };
 
 const MODEL_FORMAT: &str = "marklab.classifier";
-const MAXIMUM_MODEL_BYTES: u64 = 1024 * 1024 * 1024;
+const MAXIMUM_MODEL_MIB: u64 = 1024;
 
 /// Arguments of `marklab classifier fit`.
 #[derive(clap::Args, Debug)]
@@ -247,11 +249,12 @@ struct PredictOutput<'a> {
 }
 
 pub(super) fn run_fit(args: FitArgs) -> Result<()> {
-    let bytes = super::simulate::read_input(&args.config, "classifier configuration")?;
+    require_new_outputs([args.model.as_path(), args.report.as_path()])?;
+    let bytes = read_input(&args.config, "classifier configuration")?;
     let config: FitConfig = serde_json::from_slice(&bytes)?;
     validate_target(&config.target)?;
     let table = read_feature_table(&args.features)?;
-    let labels_bytes = super::simulate::read_input(&args.labels, "label table")?;
+    let labels_bytes = read_input(&args.labels, "label table")?;
     let (labelled, mut summary) = read_labels(&labels_bytes, &config.target)?;
     let row_of: HashMap<&str, usize> = table
         .ids
@@ -459,16 +462,7 @@ fn schema_of(table: &FeatureTable) -> FeatureSchema {
 }
 
 fn read_model(path: &Path) -> Result<ClassifierModel> {
-    let reader =
-        bounded_file::open_stream(path, MAXIMUM_MODEL_BYTES).map_err(|error| match error {
-            BoundedFileError::NotRegular => MarklabError::Validation(format!(
-                "{}: a model must be a regular file",
-                path.display()
-            )),
-            BoundedFileError::TooLarge { .. } => model_too_large(path),
-            BoundedFileError::Io(source) => MarklabError::io(path, source),
-        })?;
-    let model = parse_model(path, reader)?;
+    let model: ClassifierModel = read_large_json(path, "a model", MAXIMUM_MODEL_MIB)?;
     if model.format != MODEL_FORMAT || model.version != 1 {
         bail!("{}: not a version 1 `{MODEL_FORMAT}` file", path.display());
     }
@@ -501,19 +495,6 @@ fn read_model(path: &Path) -> Result<ClassifierModel> {
         }
     }
     Ok(model)
-}
-
-/// Growth past the limit takes precedence over a truncated JSON error.
-fn parse_model(path: &Path, mut reader: BoundedReader<impl Read>) -> Result<ClassifierModel> {
-    let parsed = serde_json::from_reader(BufReader::new(&mut reader));
-    if reader.exceeded() {
-        return Err(model_too_large(path));
-    }
-    parsed.map_err(|error| MarklabError::Validation(format!("{}: {error}", path.display())))
-}
-
-fn model_too_large(path: &Path) -> MarklabError {
-    MarklabError::Validation(format!("{}: a model may be at most 1 GiB", path.display()))
 }
 
 fn logistic_error(error: LogisticError) -> MarklabError {
@@ -658,26 +639,7 @@ fn label_cell<'a>(
 
 #[cfg(test)]
 mod tests {
-    use std::{io::Cursor, path::Path};
-
-    use super::{parse_model, read_model};
-    use crate::bounded_file::BoundedReader;
-
-    #[test]
-    fn a_model_that_grows_past_the_limit_is_too_large_not_a_json_error() {
-        let source = br#"{"format":"marklab.classifier","version":1}"#.to_vec();
-        let reader = BoundedReader::new(Cursor::new(source), 12);
-
-        let Err(error) = parse_model(Path::new("model.json"), reader) else {
-            panic!("a source over the limit must be rejected");
-        };
-        let error = error.to_string();
-
-        assert!(
-            error.contains("model.json: a model may be at most 1 GiB"),
-            "{error}"
-        );
-    }
+    use super::read_model;
 
     const MODEL_WITHOUT_INACTIVE_FEATURES: &str = r#"{
   "format": "marklab.classifier",

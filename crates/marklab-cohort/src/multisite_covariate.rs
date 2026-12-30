@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use super::{
-    covariate::{standardize_columns, StandardizedColumns, MAXIMUM_NUISANCE_COVARIATES},
+    covariate::{standardize_columns, validate_nuisance_names, StandardizedColumns},
     inference_design::{is_group_a, validate_label_pair},
     multisite::at_site,
     multisite_spatial_inference,
@@ -61,17 +61,7 @@ pub fn multisite_covariate_patient_contrast(
         )));
     }
     let names = &records[0].covariate_names;
-    if names.is_empty()
-        || names.len() > MAXIMUM_NUISANCE_COVARIATES
-        || names.iter().collect::<HashSet<_>>().len() != names.len()
-    {
-        return Err(CohortInferenceError::InvalidInput(
-            "multisite nuisance names must be 1-32 exact unique bounded names".into(),
-        ));
-    }
-    for name in names {
-        crate::require_identifier("multisite nuisance name", name)?;
-    }
+    validate_nuisance_names("multisite nuisance", names)?;
     let mut patient_ids = HashSet::with_capacity(records.len());
     let mut grouped = BTreeMap::<&str, BTreeMap<&str, Row>>::new();
     for record in records {

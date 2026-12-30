@@ -41,6 +41,68 @@ fn functional_l2_matches_a_slow_reference() {
 }
 
 #[test]
+fn splits_that_tie_in_exact_arithmetic_count_as_extreme() {
+    let tenths = [
+        [3, 4, 6],
+        [2, 5, 3],
+        [5, 1, 4],
+        [4, 6, 5],
+        [6, 2, 1],
+        [1, 3, 2],
+    ];
+    let curves = tenths
+        .iter()
+        .enumerate()
+        .map(|(index, values)| FunctionalCurve {
+            patient_id: format!("p-{index}"),
+            group: if index < 3 { "A" } else { "B" }.into(),
+            axis: vec![0.0, 1.0, 2.0],
+            values: values.iter().map(|value| *value as f64 / 10.0).collect(),
+        })
+        .collect::<Vec<_>>();
+    // Trapezoidal weights on this axis are 1, 2 and 1 halves.
+    let integral = |labels: &[bool]| {
+        let total = [1, 2, 1]
+            .iter()
+            .enumerate()
+            .map(|(point, weight)| {
+                let difference = tenths
+                    .iter()
+                    .zip(labels)
+                    .map(|(values, in_a)| if *in_a { values[point] } else { -values[point] })
+                    .sum::<i128>();
+                weight * difference * difference
+            })
+            .sum::<i128>();
+        (total, 1)
+    };
+    let observed_labels = (0..6).map(|index| index < 3).collect::<Vec<_>>();
+    let spec = FunctionalPermutationSpec {
+        group_a: "A".into(),
+        group_b: "B".into(),
+        statistic: FunctionalTestStatistic::L2,
+        permutations: 999,
+        seed: 31,
+    };
+    let shuffles = Shuffles {
+        namespace: NAMESPACE,
+        seed: spec.seed,
+        permutations: spec.permutations,
+        blocks: &one_block(6),
+    };
+    let null = shuffles
+        .labels(&observed_labels)
+        .map(|labels| integral(&labels));
+    assert_eq!(
+        functional_two_sample_permutation(&curves, &spec)
+            .expect("functional result")
+            .p_value,
+        Tails::count_exact(integral(&observed_labels), null)
+            .p_value(PermutationAlternative::Greater)
+    );
+}
+
+#[test]
 fn blocked_functional_l2_matches_a_patient_id_keyed_slow_reference() {
     let curves = [
         ("a-1", "A", [2.0, 3.0, 5.0]),

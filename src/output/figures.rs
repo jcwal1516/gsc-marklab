@@ -1,8 +1,11 @@
 use std::path::Path;
 
-use crate::errors::{MarklabError, Result};
+use crate::{
+    common::stats::min_max_ignoring_nonfinite,
+    errors::{MarklabError, Result},
+};
 
-use super::MarkedPatternResult;
+use super::{MarkedPatternResult, ResidualTerritory};
 
 pub(super) fn render_spectrum_svg(result: &MarkedPatternResult) -> String {
     let spectrum = result
@@ -91,6 +94,11 @@ pub(super) fn render_territory_overlay_svg(result: &MarkedPatternResult) -> Stri
         .value()
         .expect("territory figure requires available territories");
     let mut circles = String::new();
+    let range = |coordinate: fn(&ResidualTerritory) -> f64| {
+        finite_range(&territories.iter().map(coordinate).collect::<Vec<_>>())
+    };
+    let (x_min, x_max) = range(|territory| territory.center_x_um);
+    let (y_min, y_max) = range(|territory| territory.center_y_um);
     let max_radius = territories
         .iter()
         .map(|territory| territory.radius_um)
@@ -98,20 +106,8 @@ pub(super) fn render_territory_overlay_svg(result: &MarkedPatternResult) -> Stri
         .fold(0.0_f64, f64::max)
         .max(1.0);
     for territory in territories {
-        let x = scale(
-            territory.center_x_um,
-            0.0,
-            result.window.analysis_effective_length_um.max(1.0),
-            40.0,
-            300.0,
-        );
-        let y = scale(
-            territory.center_y_um,
-            0.0,
-            result.window.analysis_effective_length_um.max(1.0),
-            124.0,
-            30.0,
-        );
+        let x = scale(territory.center_x_um, x_min, x_max, 40.0, 300.0);
+        let y = scale(territory.center_y_um, y_min, y_max, 124.0, 30.0);
         let radius = (territory.radius_um / max_radius * 24.0).clamp(4.0, 30.0);
         circles.push_str(&format!(
             r##"<circle cx="{x:.2}" cy="{y:.2}" r="{radius:.2}" fill="none" stroke="#9467bd" stroke-width="2"/>"##
@@ -125,20 +121,7 @@ pub(super) fn render_territory_overlay_svg(result: &MarkedPatternResult) -> Stri
 }
 
 fn finite_range(values: &[f64]) -> (f64, f64) {
-    let mut min = f64::INFINITY;
-    let mut max = f64::NEG_INFINITY;
-    for value in values.iter().copied().filter(|value| value.is_finite()) {
-        min = min.min(value);
-        max = max.max(value);
-    }
-    if !min.is_finite() || !max.is_finite() {
-        return (0.0, 1.0);
-    }
-    if (max - min).abs() < f64::EPSILON {
-        (min, min + 1.0)
-    } else {
-        (min, max)
-    }
+    min_max_ignoring_nonfinite(values).unwrap_or((0.0, 1.0))
 }
 
 fn scale(value: f64, from_min: f64, from_max: f64, to_min: f64, to_max: f64) -> f64 {

@@ -1,6 +1,4 @@
-use std::{fs, io::Read, path::Path};
-
-use serde::Serialize;
+use std::{io::Read, path::Path};
 
 use crate::{
     bounded_file::{self, BoundedFileError},
@@ -11,7 +9,7 @@ use crate::{
         load_cellvit_he_cell_table_csv, load_he_cell_table_csv, load_ihc_cell_table_csv,
         MultimodalEngine, MultimodalInput,
     },
-    output::OutputWriter,
+    output::{require_new_or_empty_directory, OutputWriter},
     registration::landmarks::LandmarkPair,
 };
 
@@ -30,6 +28,7 @@ pub(in crate::cli) fn run(request: MultimodalAnalyzeRequest) -> Result<()> {
         he_format,
         cellvit_min_probability,
     } = request;
+    require_new_or_empty_directory(&out)?;
     let config = AnalysisConfig::from_toml_path(&config)?;
     let engine = MultimodalEngine::new(config.clone())?;
     #[cfg(not(feature = "parquet"))]
@@ -54,11 +53,6 @@ pub(in crate::cli) fn run(request: MultimodalAnalyzeRequest) -> Result<()> {
         protein,
     })?;
     OutputWriter::write_multimodal_run(run, &out, &config.output)?;
-    Ok(())
-}
-
-pub(super) fn write_pretty_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
-    fs::write(path, serde_json::to_string_pretty(value)?)?;
     Ok(())
 }
 

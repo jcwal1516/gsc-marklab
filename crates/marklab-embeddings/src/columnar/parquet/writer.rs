@@ -1,6 +1,5 @@
 use std::{
     io::{self, Write},
-    ops::Range,
     sync::Arc,
 };
 
@@ -11,15 +10,17 @@ use crate::{CellEmbeddingTable, EmbeddingStatus};
 
 use super::{
     super::{
-        arrow::{build_embedding_record_batch, validate_embedding_table_bindings},
-        enforce_decoded_budget, CellEmbeddingTablePhysicalBindings, ColumnarError,
-        ColumnarWriteSummary, EmbeddingColumnarBudgets,
+        arrow::{
+            build_embedding_record_batch, embedding_text_bytes, validate_embedding_table_bindings,
+        },
+        embedding_decoded_bytes, enforce_decoded_budget, CellEmbeddingTablePhysicalBindings,
+        ColumnarError, ColumnarWriteSummary, EmbeddingColumnarBudgets,
     },
     columns::write_row_groups,
     memory::{estimate_writer, GroupInput, WriterEstimates},
     profile::{
-        embedding_decoded_bytes, embedding_schema, writer_properties, MAXIMUM_DIMENSION,
-        PARQUET_MAGIC, ROW_GROUP_ROWS, TRAILER_BYTES,
+        embedding_schema, writer_properties, MAXIMUM_DIMENSION, PARQUET_MAGIC, PUBLIC_BATCH_ROWS,
+        ROW_GROUP_ROWS, TRAILER_BYTES,
     },
 };
 
@@ -34,12 +35,14 @@ pub fn write_cell_embedding_table_parquet(
     if table.dimension() > MAXIMUM_DIMENSION {
         return Err(ColumnarError::ParquetWriter);
     }
-    let (identifier_bytes, status_bytes) = text_bytes(table, 0..table.row_count())?;
+    let (identifier_bytes, status_bytes) =
+        embedding_text_bytes(table, 0..table.row_count(), ColumnarError::ParquetWriter)?;
     let decoded_bytes = embedding_decoded_bytes(
         table.row_count(),
         table.dimension(),
         identifier_bytes,
         status_bytes,
+        PUBLIC_BATCH_ROWS,
     )?;
     enforce_decoded_budget(decoded_bytes, budgets)?;
     let schema = embedding_schema(table.dimension())?;
@@ -74,7 +77,8 @@ fn writer_estimates(
         row_count,
         (0..row_count).step_by(ROW_GROUP_ROWS).map(|start| {
             let rows = start..row_count.min(start + ROW_GROUP_ROWS);
-            let (identifier_bytes, _) = text_bytes(table, rows.clone())?;
+            let (identifier_bytes, _) =
+                embedding_text_bytes(table, rows.clone(), ColumnarError::ParquetWriter)?;
             // The batch builder makes room for the longest status in every row.
             let status_bytes = rows.len() * EmbeddingStatus::ExtractionFailed.wire_name().len();
             let vector_bytes = rows
@@ -87,6 +91,7 @@ fn writer_estimates(
                 table.dimension(),
                 identifier_bytes,
                 status_bytes,
+                PUBLIC_BATCH_ROWS,
             )?;
             Ok(GroupInput {
                 bytes: usize::try_from(bytes).map_err(|_| ColumnarError::SizeOverflow)?,
@@ -94,24 +99,6 @@ fn writer_estimates(
             })
         }),
     )
-}
-
-fn text_bytes(
-    table: &CellEmbeddingTable,
-    rows: Range<usize>,
-) -> Result<(usize, usize), ColumnarError> {
-    let mut identifiers = 0_usize;
-    let mut statuses = 0_usize;
-    for index in rows {
-        let row = table.row(index).map_err(|_| ColumnarError::ParquetWriter)?;
-        identifiers = identifiers
-            .checked_add(row.cell_id().as_str().len())
-            .ok_or(ColumnarError::SizeOverflow)?;
-        statuses = statuses
-            .checked_add(row.status().wire_name().len())
-            .ok_or(ColumnarError::SizeOverflow)?;
-    }
-    Ok((identifiers, statuses))
 }
 
 pub(super) struct ParquetDigestingWriter<'a> {

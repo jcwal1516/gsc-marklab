@@ -2,6 +2,7 @@ use marklab_graph::{
     GraphSignalEdge, GraphSignalError, GraphSignalNode, StratifiedGraphSignalNode,
 };
 
+use super::FeatureRow;
 use crate::cli_error::CliError;
 
 pub(crate) struct GraphInput<N> {
@@ -13,21 +14,21 @@ pub(crate) struct GraphInput<N> {
 pub(crate) trait SignalNode: Sized {
     const PREFIX: &'static [&'static str];
     const HEADER_ERROR: &'static str;
-    const SIGNAL_LABEL: &'static str;
+    const VALUE_LABEL: &'static str;
 
-    fn from_record(record: &csv::StringRecord, signal: Vec<f64>) -> Self;
+    fn from_row(row: &FeatureRow) -> Result<Self, CliError>;
 }
 
 impl SignalNode for GraphSignalNode {
     const PREFIX: &'static [&'static str] = &["node_id"];
     const HEADER_ERROR: &'static str = "graph signal nodes require node_id and signal_* columns";
-    const SIGNAL_LABEL: &'static str = "graph signal";
+    const VALUE_LABEL: &'static str = "graph signal value in column";
 
-    fn from_record(record: &csv::StringRecord, signal: Vec<f64>) -> Self {
-        Self {
-            node_id: record[0].to_owned(),
-            signal,
-        }
+    fn from_row(row: &FeatureRow) -> Result<Self, CliError> {
+        Ok(Self {
+            node_id: row.text(0),
+            signal: row.features()?,
+        })
     }
 }
 
@@ -35,48 +36,27 @@ impl SignalNode for StratifiedGraphSignalNode {
     const PREFIX: &'static [&'static str] = &["node_id", "permutation_stratum"];
     const HEADER_ERROR: &'static str =
         "smoothness nodes require node_id,permutation_stratum and signal_* columns";
-    const SIGNAL_LABEL: &'static str = "smoothness signal";
+    const VALUE_LABEL: &'static str = "smoothness signal value in column";
 
-    fn from_record(record: &csv::StringRecord, signal: Vec<f64>) -> Self {
-        Self {
-            node_id: record[0].to_owned(),
-            permutation_stratum: record[1].to_owned(),
-            signal,
-        }
+    fn from_row(row: &FeatureRow) -> Result<Self, CliError> {
+        Ok(Self {
+            node_id: row.text(0),
+            permutation_stratum: row.text(1),
+            signal: row.features()?,
+        })
     }
 }
 
 impl<N: SignalNode> GraphInput<N> {
     pub(crate) fn decode(nodes: &[u8], edges: &[u8]) -> Result<Self, CliError> {
-        let mut reader = csv::Reader::from_reader(nodes);
-        let headers = reader.headers()?;
-        let offset = N::PREFIX.len();
-        if headers.len() <= offset || !headers.iter().take(offset).eq(N::PREFIX.iter().copied()) {
-            return Err(CliError::Input(N::HEADER_ERROR.into()));
-        }
-        let feature_names = headers
-            .iter()
-            .skip(offset)
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        let mut nodes = Vec::new();
-        for record in reader.records() {
-            let record = record?;
-            let signal = record
-                .iter()
-                .skip(offset)
-                .zip(&feature_names)
-                .map(|(value, name)| {
-                    value.parse::<f64>().map_err(|_| {
-                        CliError::Input(format!(
-                            "{} value in column {name} is invalid",
-                            N::SIGNAL_LABEL
-                        ))
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            nodes.push(N::from_record(&record, signal));
-        }
+        let (nodes, feature_names) = super::read_feature_rows(
+            nodes,
+            N::PREFIX,
+            1,
+            N::HEADER_ERROR,
+            N::VALUE_LABEL,
+            N::from_row,
+        )?;
         Ok(Self {
             nodes,
             feature_names,

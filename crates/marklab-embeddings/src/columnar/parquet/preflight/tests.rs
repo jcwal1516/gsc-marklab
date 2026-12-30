@@ -7,7 +7,7 @@ use marklab_data::CellId;
 use marklab_project::{ArtifactId, ContentDigest};
 use thrift::protocol::TCompactOutputProtocol;
 
-use crate::{CellEmbeddingRow, CellEmbeddingTable, EmbeddingStatus};
+use crate::{CellEmbeddingRow, CellEmbeddingTable, EmbeddingStatus, ParquetFailure};
 
 use super::super::{
     compact::{BoundedCompactProtocol, CompactLimits},

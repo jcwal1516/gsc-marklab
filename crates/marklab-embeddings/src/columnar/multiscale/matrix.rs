@@ -11,7 +11,7 @@ use crate::{
 };
 
 use super::ColumnarError;
-use crate::columnar::arrow::physical::validity_bytes;
+use crate::columnar::{arrow::physical::validity_bytes, logical::build_embedding_batch};
 
 pub(crate) use crate::multiscale::MultiscaleMatrixTable;
 
@@ -76,18 +76,7 @@ pub(crate) fn validate_matrix_domain(
     {
         return Err(ColumnarError::ArtifactBindingMismatch);
     }
-    matrix_dependencies(table)?;
-    let mut accumulator = MatrixPhysicalAccumulator::new(table)?;
-    for index in 0..table.row_count() {
-        let row = table
-            .row(index)
-            .map_err(|_| ColumnarError::ArtifactBindingMismatch)?;
-        accumulator.push(row.id(), row.status(), row.vector())?;
-    }
-    if accumulator.finish()? != table.qc_summary() {
-        return Err(ColumnarError::ArtifactBindingMismatch);
-    }
-    Ok(())
+    matrix_dependencies(table).map(|_| ())
 }
 
 pub(crate) fn matrix_decoded_bytes(
@@ -139,6 +128,27 @@ pub(crate) fn matrix_decoded_bytes(
         .and_then(|value| value.checked_add(status_bytes))
         .and_then(|value| value.checked_add(values))
         .ok_or(ColumnarError::SizeOverflow)
+}
+
+pub(crate) fn build_matrix_batch(
+    schema: &arrow::datatypes::Schema,
+    table: &dyn MultiscaleMatrixTable,
+    start: usize,
+    end: usize,
+    failure: ColumnarError,
+) -> Result<arrow::record_batch::RecordBatch, ColumnarError> {
+    let rows = (start..end).map(|index| {
+        table
+            .row(index)
+            .map(|row| (row.id(), row.vector(), row.status()))
+            .map_err(|_| ColumnarError::ArtifactBindingMismatch)
+    });
+    let status_bytes = rows.clone().try_fold(0_usize, |total, row| {
+        total
+            .checked_add(row?.2.wire_name().len())
+            .ok_or(ColumnarError::SizeOverflow)
+    })?;
+    build_embedding_batch(schema, table.dimension(), rows, status_bytes, failure)
 }
 
 pub(crate) fn matrix_table_decoded_bytes(

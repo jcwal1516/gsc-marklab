@@ -2,13 +2,12 @@ use crate::workflow_codec::{invalid, invalid_owned};
 use crate::workflow_node::{adapter_identity, NodeAnalysis, NodeKind, TypedNode};
 use std::io;
 
-use marklab_numerics::summation::NeumaierSum;
 use marklab_project::{ArtifactRef, MarklabProject};
 use marklab_workflow::{NodeError, NodeId, NodeSpec};
 use serde::Serialize;
 
 use crate::{
-    compartment_interface::analysis::{configuration_digest, retained_bytes},
+    compartment_interface::analysis::{configuration_digest, retained_bytes, SummaryAccumulator},
     compartments::{
         BinaryCompartmentPartition2D, CompartmentInterfaceLimits, CompartmentInterfaceProfile,
         CompartmentInterfaceSummary,
@@ -221,8 +220,8 @@ fn validate(
         return Err(invalid("result does not match its cache-bound request"));
     }
     let mut summaries = [
-        SummaryCheck::new(&descriptor.negative_compartment_id),
-        SummaryCheck::new(&descriptor.positive_compartment_id),
+        SummaryAccumulator::new(&descriptor.negative_compartment_id),
+        SummaryAccumulator::new(&descriptor.positive_compartment_id),
     ];
     for (row, value) in result.rows.iter().enumerate() {
         let level = usize::try_from(codes[row])
@@ -249,53 +248,30 @@ fn validate(
         {
             return Err(invalid("result cell row is inconsistent or non-finite"));
         }
-        summary.push(value.signed_interface_distance_um)?;
+        summary
+            .push(value.signed_interface_distance_um)
+            .map_err(invalid_owned)?;
     }
     for (observed, expected) in result.summaries.iter().zip(summaries) {
-        if !expected.matches(observed) {
+        if !same_bits(observed, &expected.finish().map_err(invalid_owned)?) {
             return Err(invalid("result compartment summary is inconsistent"));
         }
     }
     Ok(())
 }
 
-struct SummaryCheck<'a> {
-    id: &'a str,
-    count: usize,
-    minimum: f64,
-    maximum: f64,
-    absolute_sum: NeumaierSum,
-}
-
-impl<'a> SummaryCheck<'a> {
-    fn new(id: &'a str) -> Self {
-        Self {
-            id,
-            count: 0,
-            minimum: f64::INFINITY,
-            maximum: f64::NEG_INFINITY,
-            absolute_sum: NeumaierSum::new(),
-        }
-    }
-
-    fn push(&mut self, value: f64) -> io::Result<()> {
-        self.count = self
-            .count
-            .checked_add(1)
-            .ok_or_else(|| invalid("summary count overflow"))?;
-        self.minimum = self.minimum.min(value);
-        self.maximum = self.maximum.max(value);
-        self.absolute_sum.add(value.abs());
-        Ok(())
-    }
-
-    fn matches(&self, value: &CompartmentInterfaceSummary) -> bool {
-        self.count > 0
-            && value.compartment_id == self.id
-            && value.cell_count == self.count
-            && value.minimum_signed_distance_um.to_bits() == self.minimum.to_bits()
-            && value.maximum_signed_distance_um.to_bits() == self.maximum.to_bits()
-            && value.mean_absolute_distance_um.to_bits()
-                == (self.absolute_sum.total() / self.count as f64).to_bits()
-    }
+/// Exact match, so that a stored negative zero is rejected.
+fn same_bits(
+    observed: &CompartmentInterfaceSummary,
+    expected: &CompartmentInterfaceSummary,
+) -> bool {
+    let distances = |summary: &CompartmentInterfaceSummary| {
+        [
+            summary.minimum_signed_distance_um,
+            summary.maximum_signed_distance_um,
+            summary.mean_absolute_distance_um,
+        ]
+        .map(f64::to_bits)
+    };
+    observed == expected && distances(observed) == distances(expected)
 }

@@ -24,8 +24,7 @@ pub(super) fn run(args: SpecProjectArgs) -> Result<(), CliError> {
         input: input_path,
         out: output_path,
     } = args;
-    let prepared = bayes_advanced::prepare("adaptive_window_spde", &input_path)
-        .map_err(|error| CliError::Input(error.to_string()))?;
+    let prepared = bayes_advanced::prepare("adaptive_window_spde", &input_path)?;
     let sources = advanced_bayes_sources(input_path, INPUT_KIND, &prepared)?;
     let contract = NodeContract {
         id: "adaptive-window-spde",

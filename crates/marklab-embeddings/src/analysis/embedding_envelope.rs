@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use marklab_numerics::extreme_rank_length_envelope;
+use marklab_numerics::extreme_rank_length_envelope_with_rounding;
 use rand::{seq::SliceRandom, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use serde::Serialize;
@@ -180,7 +180,29 @@ pub fn test_embedding_spatial_dependence(
         .iter()
         .map(|row| eligible.iter().map(|index| row[*index]).collect::<Vec<_>>())
         .collect::<Vec<_>>();
-    let envelope = erl_envelope(&observed_eligible, &null_eligible, spec.alpha)?;
+    // The root of a curve value is a root mean square distance over the root of two, so reading
+    // both rows of each pair moves it by at most the root of two reading errors of a row.
+    let reading_error = (0..spec.feature_names.len())
+        .map(|feature| {
+            let largest = spec.rows.iter().fold(0.0_f64, |largest, row| {
+                largest.max(row.embedding[feature].abs())
+            });
+            (0.5 * f64::EPSILON * largest).powi(2)
+        })
+        .sum::<f64>()
+        .sqrt();
+    let root_error = std::f64::consts::SQRT_2 * reading_error;
+    let rounding = observed_eligible
+        .iter()
+        .enumerate()
+        .map(|(point, observed)| {
+            let largest = null_eligible
+                .iter()
+                .fold(*observed, |largest, curve| largest.max(curve[point]));
+            (2.0 * largest.sqrt() + root_error) * root_error + 8.0 * f64::EPSILON * largest
+        })
+        .collect::<Vec<_>>();
+    let envelope = erl_envelope(&observed_eligible, &null_eligible, &rounding, spec.alpha)?;
     let mut position = vec![None; spec.bins.len()];
     for (eligible_position, bin) in eligible.iter().enumerate() {
         position[*bin] = Some(eligible_position);
@@ -399,10 +421,17 @@ struct ErlEnvelope {
 fn erl_envelope(
     observed: &[f64],
     permutations: &[Vec<f64>],
+    rounding: &[f64],
     alpha: f64,
 ) -> Result<ErlEnvelope, EmbeddingEnvelopeError> {
-    let result = extreme_rank_length_envelope(observed, permutations, alpha)
-        .map_err(|error| EmbeddingEnvelopeError::Invalid(error.to_string()))?;
+    let result = extreme_rank_length_envelope_with_rounding(
+        observed,
+        permutations,
+        alpha,
+        &vec![true; observed.len()],
+        rounding,
+    )
+    .map_err(|error| EmbeddingEnvelopeError::Invalid(error.to_string()))?;
     Ok(ErlEnvelope {
         lower: result.lower,
         upper: result.upper,
@@ -424,7 +453,7 @@ mod tests {
     fn identical_curves_match_the_canonical_erl_tie_oracle() {
         let observed = [1.0, 2.0, 3.0];
         let permutations = vec![observed.to_vec(), observed.to_vec(), observed.to_vec()];
-        let envelope = erl_envelope(&observed, &permutations, 0.25).unwrap();
+        let envelope = erl_envelope(&observed, &permutations, &[0.0; 3], 0.25).unwrap();
         assert_eq!(envelope.lower, observed);
         assert_eq!(envelope.upper, observed);
         assert_eq!(envelope.p_global, 1.0);

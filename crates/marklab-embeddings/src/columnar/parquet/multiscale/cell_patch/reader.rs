@@ -21,7 +21,7 @@ use crate::{
         admission::validate_identity,
         logical::{validate_stock_columns, visit_stock_batch, LogicalRow, StockRow},
         multiscale::{enforce_file_budget, CellPatchTable},
-        parquet::columns::{decode_groups, decode_row_groups},
+        parquet::{columns::decode_groups, read::visit_groups},
         stock::typed_column,
         ColumnarError, EmbeddingColumnarBudgets, ParquetFailure,
     },
@@ -237,12 +237,13 @@ fn decode_parquet<R: Read + Seek + ?Sized>(
                 },
             )
         }
-        CellPatchTable::Edge => decode_row_groups(
+        CellPatchTable::Edge => visit_groups(
             source,
+            &prepared.metadata,
             schema,
-            prepared.metadata,
-            prepared.retained_preflight_bytes,
             link.edge_count(),
+            prepared.retained_preflight_bytes,
+            0,
             budgets,
             |batch, global_row| validate_edge_batch(batch, link, global_row),
         ),

@@ -9,9 +9,10 @@ use crate::{
 
 use super::super::super::multiscale::{
     footprint_metadata, overlap_metadata, validate_footprint_domain, validate_overlap_domain,
-    ArrowIpcFailure, ColumnarError,
+    ColumnarError,
 };
 use super::super::columns::{validate_fields, validate_schema_metadata};
+pub(super) use super::super::profile::arrow_failure;
 use crate::{columnar::logical::arrow_fields, multiscale::physical::SpatialPhysicalEncoding};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -104,10 +105,6 @@ pub(super) fn expected_schema(
     }
 }
 
-pub(super) fn arrow_failure(reason: ArrowIpcFailure) -> ColumnarError {
-    ColumnarError::Arrow { reason }
-}
-
 #[cfg(test)]
 mod tests {
     use arrow::datatypes::{DataType, Field, Schema};
@@ -118,6 +115,7 @@ mod tests {
     use flatbuffers::FlatBufferBuilder;
 
     use super::*;
+    use crate::columnar::ArrowIpcFailure;
 
     fn encoded_schema(schema: &Schema) -> Vec<u8> {
         let mut dictionaries = DictionaryTracker::new(true);

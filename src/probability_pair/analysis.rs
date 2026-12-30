@@ -158,6 +158,10 @@ fn evaluate(
         let connection = (shell_counts[index] > 0)
             .then(|| canonical_zero(shell_mass[index] / shell_counts[index] as f64));
         curve.values.push(connection.unwrap_or(0.0));
+        // Each addition rounds a partial sum of nonnegative products.
+        curve
+            .rounding
+            .push(shell_counts[index] as f64 * f64::EPSILON * connection.unwrap_or(0.0));
         curve.eligible.push(connection.is_some());
         curve.points.push(ProbabilityPairPoint {
             radius_um,

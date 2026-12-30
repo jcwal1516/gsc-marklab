@@ -6,7 +6,7 @@ use super::{
         align_patient_blocks, design_error, is_group_a, validate_permutation_count,
         validate_permutation_work, validate_two_group_labels,
     },
-    numeric::stable_mean,
+    numeric::{largest_magnitude, stable_mean},
     require_identifier, CohortInferenceError, InferenceDesign, PatientExchangeabilityBlock,
     PermutationAlternative, MAXIMUM_PATIENTS,
 };
@@ -232,6 +232,20 @@ pub(super) fn standardize_columns<'a>(
     Ok(standardized)
 }
 
+/// Largest magnitude that entered each standardized column, in units of its scale.
+pub(super) fn column_magnitudes<'a>(
+    raw_rows: impl Iterator<Item = &'a [f64]> + Clone,
+    scales: &[f64],
+) -> Vec<f64> {
+    scales
+        .iter()
+        .enumerate()
+        .map(|(index, scale)| {
+            1.0 + largest_magnitude(raw_rows.clone().map(|row| row[index])) / scale
+        })
+        .collect()
+}
+
 pub(super) struct AdjustedFit {
     pub(super) design: InferenceDesign,
     pub(super) fit: freedman_lane::FreedmanLaneFit,
@@ -263,7 +277,9 @@ pub(super) fn fit_covariates(
             format!("nuisance covariate{label} must vary on a finite numerical scale")
         },
     )?;
+    let mut column_magnitudes = column_magnitudes(rows.iter().map(|row| row.covariates), &scales);
     let mut outcomes = rows.iter().map(|row| row.outcome).collect::<Vec<_>>();
+    let outcome_magnitude = largest_magnitude(outcomes.iter().copied());
     let mut groups = rows
         .iter()
         .map(|row| f64::from(row.group == spec.group_a))
@@ -290,6 +306,7 @@ pub(super) fn fit_covariates(
         means.block_count()
     } else {
         columns.insert(0, vec![1.0; rows.len()]);
+        column_magnitudes.insert(0, 1.0);
         0
     };
     let design = match &blocks {
@@ -310,7 +327,8 @@ pub(super) fn fit_covariates(
     }
     .map_err(design_error)?;
     let reduced_columns = columns.len() + absorbed;
-    let fit = freedman_lane::fit(&outcomes, columns, groups, absorbed, &design)?;
+    let magnitudes = (column_magnitudes, outcome_magnitude);
+    let fit = freedman_lane::fit(&outcomes, columns, magnitudes, groups, absorbed, &design)?;
     Ok(AdjustedFit {
         design,
         fit,

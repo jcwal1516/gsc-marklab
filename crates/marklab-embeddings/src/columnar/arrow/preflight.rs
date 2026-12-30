@@ -9,14 +9,12 @@ use super::{
         enforce_file_budget, ArrowIpcFailure, CellEmbeddingTablePhysicalBindings, ColumnarError,
         EmbeddingColumnarBudgets,
     },
-    physical::{decode_record_batch_message, BufferLength},
+    columns::validate_all_valid,
+    physical::{align, decode_record_batch_message, nonnegative_i64, BufferLength},
     preflight_reader::{
         declared_table_logical_digest_reader, preflight_cell_embedding_table_arrow_reader,
     },
-    profile::{
-        align, arrow_failure, nonnegative_usize, validate_all_valid_bitmap, validity_bytes,
-        ALIGNMENT, RECORD_BATCH_ROWS,
-    },
+    profile::{arrow_failure, validity_bytes, ALIGNMENT, RECORD_BATCH_ROWS},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,11 +99,9 @@ pub(super) fn validate_record_batch_message(
     message_bytes: &[u8],
     body_bytes: &[u8],
     declared_body_length: i64,
-    expected_rows: usize,
     expected_cells: &[marklab_data::CellId],
     dimension: u32,
-    aggregate_decoded_bytes: &mut u64,
-) -> Result<(), ColumnarError> {
+) -> Result<u64, ColumnarError> {
     let batch = decode_record_batch_message(message_bytes, body_bytes, declared_body_length)?;
     if batch.compression().is_some()
         || batch
@@ -114,8 +110,8 @@ pub(super) fn validate_record_batch_message(
     {
         return Err(arrow_failure(ArrowIpcFailure::InvalidMessage));
     }
-    let rows = nonnegative_usize(batch.length(), ArrowIpcFailure::InvalidRowCount)?;
-    if rows == 0 || rows > RECORD_BATCH_ROWS || rows != expected_rows {
+    let rows = nonnegative_i64(batch.length(), ArrowIpcFailure::InvalidRowCount)?;
+    if rows == 0 || rows > RECORD_BATCH_ROWS || rows != expected_cells.len() {
         return Err(arrow_failure(ArrowIpcFailure::InvalidRowCount));
     }
     let nodes = batch
@@ -129,8 +125,8 @@ pub(super) fn validate_record_batch_message(
         .ok_or(ColumnarError::SizeOverflow)?;
     let expected_node_lengths = [rows, rows, element_count, rows];
     for (node, expected_length) in nodes.iter().zip(expected_node_lengths) {
-        let length = nonnegative_usize(node.length(), ArrowIpcFailure::InvalidFieldNodes)?;
-        let null_count = nonnegative_usize(node.null_count(), ArrowIpcFailure::InvalidFieldNodes)?;
+        let length = nonnegative_i64(node.length(), ArrowIpcFailure::InvalidFieldNodes)?;
+        let null_count = nonnegative_i64(node.null_count(), ArrowIpcFailure::InvalidFieldNodes)?;
         if length != expected_length || null_count != 0 {
             return Err(arrow_failure(ArrowIpcFailure::InvalidFieldNodes));
         }
@@ -175,8 +171,8 @@ pub(super) fn validate_record_batch_message(
     let mut next_offset = 0_usize;
     let mut decoded_bytes = 0_u64;
     for (index, (buffer, exact_length)) in buffers.iter().zip(exact_lengths).enumerate() {
-        let offset = nonnegative_usize(buffer.offset(), ArrowIpcFailure::InvalidBuffers)?;
-        let length = nonnegative_usize(buffer.length(), ArrowIpcFailure::InvalidBuffers)?;
+        let offset = nonnegative_i64(buffer.offset(), ArrowIpcFailure::InvalidBuffers)?;
+        let length = nonnegative_i64(buffer.length(), ArrowIpcFailure::InvalidBuffers)?;
         if offset != align(next_offset)? || offset % ALIGNMENT != 0 {
             return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
         }
@@ -192,8 +188,7 @@ pub(super) fn validate_record_batch_message(
             return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
         }
         if matches!(index, 0 | 3 | 4 | 6) {
-            let bit_count = if index == 4 { element_count } else { rows };
-            validate_all_valid_bitmap(&body_bytes[offset..end], bit_count)?;
+            validate_all_valid(&body_bytes[offset..end])?;
         }
         next_offset = end;
         decoded_bytes = decoded_bytes
@@ -206,10 +201,7 @@ pub(super) fn validate_record_batch_message(
     if align(next_offset)? != body_bytes.len() {
         return Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
     }
-    *aggregate_decoded_bytes = aggregate_decoded_bytes
-        .checked_add(decoded_bytes)
-        .ok_or(ColumnarError::SizeOverflow)?;
-    Ok(())
+    Ok(decoded_bytes)
 }
 
 #[cfg(test)]
@@ -303,17 +295,8 @@ mod tests {
             framed_record_batch_message(true, false),
             framed_record_batch_message(false, true),
         ] {
-            let mut decoded_bytes = 0;
             assert!(matches!(
-                validate_record_batch_message(
-                    &message,
-                    &[],
-                    0,
-                    1,
-                    std::slice::from_ref(&cell),
-                    1,
-                    &mut decoded_bytes,
-                ),
+                validate_record_batch_message(&message, &[], 0, std::slice::from_ref(&cell), 1),
                 Err(ColumnarError::Arrow {
                     reason: ArrowIpcFailure::InvalidMessage,
                 })

@@ -6,10 +6,10 @@ use std::path::PathBuf;
 
 use marklab_bayes::sha256_hex;
 use marklab_bayes::BackendContract;
-use marklab_bayes::NutsSamplingSpec;
 
 use super::arbitrary_window_ipp::{
-    ArbitraryWindowLimitArgs, ArbitraryWindowMembershipInputArgs, ArbitraryWindowPriorArgs,
+    ArbitraryWindowInputArgs, ArbitraryWindowLimitArgs, ArbitraryWindowMembershipInputArgs,
+    ArbitraryWindowPriorArgs, DrawNodeWorkArgs,
 };
 use super::arbitrary_window_ipp_fit;
 use super::arbitrary_window_ipp_fit::PreparedArbitraryWindowIppFit;
@@ -18,56 +18,36 @@ use super::call_worker;
 use super::publish_json;
 use super::worker_identity;
 use super::CliError;
-use super::PosteriorSamplingArgs;
+use super::NutsArgs;
 use marklab_bayes::backend_versions::PYMC_VERSION;
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Arguments {
     #[command(flatten)]
-    inputs: ArbitraryWindowMembershipInputArgs,
+    pub(crate) inputs: ArbitraryWindowMembershipInputArgs,
     #[command(flatten)]
-    priors: ArbitraryWindowPriorArgs,
+    pub(crate) priors: ArbitraryWindowPriorArgs,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    pub(crate) nuts: NutsArgs,
     /// Random seed for posterior predictive simulation.
     #[arg(long)]
-    prediction_seed: u64,
+    pub(crate) prediction_seed: u64,
     /// Neighborhood radius in micrometers.
     #[arg(long)]
-    neighbor_radius_um: f64,
+    pub(crate) neighbor_radius_um: f64,
     #[command(flatten)]
-    limits: ArbitraryWindowLimitArgs,
+    pub(crate) limits: ArbitraryWindowLimitArgs,
     /// Upper bound on neighbor pairs.
     #[arg(long)]
-    maximum_neighbor_pairs: usize,
-    /// Upper bound on draw node work.
-    #[arg(long)]
-    maximum_draw_node_work: u64,
+    pub(crate) maximum_neighbor_pairs: usize,
+    #[command(flatten)]
+    pub(crate) draw_work: DrawNodeWorkArgs,
     /// Maximum worker execution time in seconds.
     #[arg(long)]
-    timeout_seconds: u64,
+    pub(crate) timeout_seconds: u64,
     /// Destination for the analysis output.
     #[arg(long)]
-    out: PathBuf,
-}
-
-pub(crate) struct SpatialPpcParameters {
-    pub events: PathBuf,
-    pub event_membership: PathBuf,
-    pub quadrature: PathBuf,
-    pub window: PathBuf,
-    pub intercept_prior_mean: f64,
-    pub intercept_prior_sd: f64,
-    pub coefficient_prior_mean: f64,
-    pub coefficient_prior_sd: f64,
-    pub sampling: NutsSamplingSpec,
-    pub prediction_seed: u64,
-    pub neighbor_radius_um: f64,
-    pub maximum_events: usize,
-    pub maximum_quadrature_nodes: usize,
-    pub maximum_neighbor_pairs: usize,
-    pub maximum_draw_node_work: u64,
-    pub timeout_seconds: u64,
+    pub(crate) out: PathBuf,
 }
 
 pub(crate) struct PreparedSpatialPpc {
@@ -88,68 +68,48 @@ impl PreparedSpatialPpc {
     }
 }
 
-pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
-    let output = arguments.out.clone();
-    let prepared = prepare(SpatialPpcParameters {
-        events: arguments.inputs.events,
-        event_membership: arguments.inputs.event_membership,
-        quadrature: arguments.inputs.quadrature,
-        window: arguments.inputs.window,
-        intercept_prior_mean: arguments.priors.intercept_prior_mean,
-        intercept_prior_sd: arguments.priors.intercept_prior_sd,
-        coefficient_prior_mean: arguments.priors.coefficient_prior_mean,
-        coefficient_prior_sd: arguments.priors.coefficient_prior_sd,
-        sampling: arguments.nuts.spec(),
-        prediction_seed: arguments.prediction_seed,
-        neighbor_radius_um: arguments.neighbor_radius_um,
-        maximum_events: arguments.limits.maximum_events,
-        maximum_quadrature_nodes: arguments.limits.maximum_quadrature_nodes,
-        maximum_neighbor_pairs: arguments.maximum_neighbor_pairs,
-        maximum_draw_node_work: arguments.maximum_draw_node_work,
-        timeout_seconds: arguments.timeout_seconds,
-    })?;
-    let result = execute(&prepared)?;
-    publish_json(&output, &result)
+pub(super) fn run(mut arguments: Box<Arguments>) -> Result<(), CliError> {
+    let output = std::mem::take(&mut arguments.out);
+    let prepared = prepare(*arguments)?;
+    publish_json(&output, &execute(&prepared)?)
 }
 
-pub(crate) fn prepare(parameters: SpatialPpcParameters) -> Result<PreparedSpatialPpc, CliError> {
-    if !parameters.neighbor_radius_um.is_finite()
-        || parameters.neighbor_radius_um <= 0.0
-        || parameters.maximum_neighbor_pairs == 0
-        || parameters.maximum_neighbor_pairs > 1_000_000
+pub(crate) fn prepare(arguments: Arguments) -> Result<PreparedSpatialPpc, CliError> {
+    if !arguments.neighbor_radius_um.is_finite()
+        || arguments.neighbor_radius_um <= 0.0
+        || arguments.maximum_neighbor_pairs == 0
+        || arguments.maximum_neighbor_pairs > 1_000_000
     {
         return Err(CliError::Input(
             "spatial PPC neighbor radius or pair ceiling is invalid".into(),
         ));
     }
     let prepared =
-        arbitrary_window_ipp_fit::prepare(crate::bayes::ArbitraryWindowIppFitParameters {
-            events_path: parameters.events,
-            quadrature_path: parameters.quadrature,
-            window_path: parameters.window,
-            intercept_prior_mean: parameters.intercept_prior_mean,
-            intercept_prior_sd: parameters.intercept_prior_sd,
-            coefficient_prior_mean: parameters.coefficient_prior_mean,
-            coefficient_prior_sd: parameters.coefficient_prior_sd,
-            sampling: parameters.sampling,
-            maximum_events: parameters.maximum_events,
-            maximum_quadrature_nodes: parameters.maximum_quadrature_nodes,
-            maximum_draw_node_work: parameters.maximum_draw_node_work,
-            timeout_seconds: parameters.timeout_seconds,
-        })?;
+        arbitrary_window_ipp_fit::prepare(arbitrary_window_ipp_fit::Parameters::from_groups(
+            ArbitraryWindowInputArgs {
+                events: arguments.inputs.events,
+                quadrature: arguments.inputs.quadrature,
+                window: arguments.inputs.window,
+            },
+            arguments.priors,
+            arguments.nuts.spec(),
+            &arguments.limits,
+            arguments.draw_work.maximum_draw_node_work,
+            arguments.timeout_seconds,
+        ))?;
     let membership = arbitrary_window_ipp_membership::prepare(
-        &parameters.event_membership,
+        &arguments.inputs.event_membership,
         &prepared.input.spec.events,
         &prepared.input.spec.quadrature,
     )?;
     let neighbor_pairs = arbitrary_window_ipp_membership::physical_neighbor_pairs(
         &prepared.input.spec.quadrature,
-        parameters.neighbor_radius_um,
+        arguments.neighbor_radius_um,
     )?;
-    if neighbor_pairs.is_empty() || neighbor_pairs.len() > parameters.maximum_neighbor_pairs {
+    if neighbor_pairs.is_empty() || neighbor_pairs.len() > arguments.maximum_neighbor_pairs {
         return Err(CliError::Input(format!(
             "spatial PPC physical neighbor pairs must be 1..={}: observed {}",
-            parameters.maximum_neighbor_pairs,
+            arguments.maximum_neighbor_pairs,
             neighbor_pairs.len()
         )));
     }
@@ -158,7 +118,7 @@ pub(crate) fn prepare(parameters: SpatialPpcParameters) -> Result<PreparedSpatia
         .ok_or_else(|| CliError::Input("spatial PPC draw count overflows".into()))?;
     let maximum_predictive_work = posterior_draws
         .checked_mul(
-            (parameters.maximum_quadrature_nodes + parameters.maximum_neighbor_pairs) as u64,
+            (arguments.limits.maximum_quadrature_nodes + arguments.maximum_neighbor_pairs) as u64,
         )
         .ok_or_else(|| CliError::Input("spatial PPC work ceiling overflows".into()))?;
     if maximum_predictive_work > 100_000_000 {
@@ -193,10 +153,10 @@ pub(crate) fn prepare(parameters: SpatialPpcParameters) -> Result<PreparedSpatia
             .map(|node| node.weight_um2)
             .collect(),
         neighbor_pairs,
-        neighbor_radius_um: parameters.neighbor_radius_um,
-        prediction_seed: parameters.prediction_seed,
+        neighbor_radius_um: arguments.neighbor_radius_um,
+        prediction_seed: arguments.prediction_seed,
         maximum_predictive_work,
-        maximum_neighbor_pairs: parameters.maximum_neighbor_pairs,
+        maximum_neighbor_pairs: arguments.maximum_neighbor_pairs,
     };
     let request_bytes = serde_json::to_vec(&request)?;
     let request_sha256 = sha256_hex(&request_bytes);
@@ -205,7 +165,7 @@ pub(crate) fn prepare(parameters: SpatialPpcParameters) -> Result<PreparedSpatia
         request,
         request_bytes,
         request_sha256,
-        timeout_seconds: parameters.timeout_seconds,
+        timeout_seconds: arguments.timeout_seconds,
     })
 }
 

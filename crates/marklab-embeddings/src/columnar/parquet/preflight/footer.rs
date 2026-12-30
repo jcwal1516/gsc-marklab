@@ -92,10 +92,10 @@ pub(in crate::columnar::parquet) fn prepare_cell_embedding_table_parquet_reader<
         dimension,
         bindings,
         budgets,
-        |start, end, column_index, rows, dimension| {
+        |start, end, column_index, rows| {
             let chunk =
                 read_column_chunk(reader, start, end, raw_retained, &mut retained, budgets)?;
-            validate_pages(&chunk, start, start, end, column_index, rows, dimension)
+            validate_pages(&chunk, column_index, rows, dimension)
         },
     )?;
     let row_group_count = raw.row_groups.len();

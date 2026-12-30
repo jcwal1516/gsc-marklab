@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use marklab_transport::{
     FgwPlanEntry, FgwSupport, FusedGromovWassersteinSpec, FusedGromovWassersteinWorkerRequest,
     FusedGromovWassersteinWorkerResult,
@@ -21,28 +19,9 @@ pub(super) struct Input {
     pub(super) target_structure_row_major: Vec<f64>,
 }
 
-pub(super) fn run(args: FgwArgs) -> Result<(), CliError> {
-    let FgwArgs {
-        input,
-        alpha,
-        epsilon,
-        feature_scale,
-        structure_scale,
-        tolerance,
-        maximum_iterations,
-        timeout_seconds,
-        out,
-    } = args;
-    let prepared = prepare(Parameters {
-        input,
-        alpha,
-        epsilon,
-        feature_scale,
-        structure_scale,
-        tolerance,
-        maximum_iterations,
-        timeout_seconds,
-    })?;
+pub(super) fn run(mut args: FgwArgs) -> Result<(), CliError> {
+    let out = std::mem::take(&mut args.out);
+    let prepared = prepare(args)?;
     let result = execute(&prepared)?;
     publish_result(&out, &prepared, result)
 }
@@ -54,19 +33,8 @@ pub(crate) struct PreparedFusedGromovWasserstein {
     input_sha256: String,
 }
 
-pub(crate) struct Parameters {
-    pub(crate) input: PathBuf,
-    pub(crate) alpha: f64,
-    pub(crate) epsilon: f64,
-    pub(crate) feature_scale: f64,
-    pub(crate) structure_scale: f64,
-    pub(crate) tolerance: f64,
-    pub(crate) maximum_iterations: u32,
-    pub(crate) timeout_seconds: u64,
-}
-
-pub(crate) fn prepare(parameters: Parameters) -> Result<PreparedFusedGromovWasserstein, CliError> {
-    let Parameters {
+pub(crate) fn prepare(args: FgwArgs) -> Result<PreparedFusedGromovWasserstein, CliError> {
+    let FgwArgs {
         input,
         alpha,
         epsilon,
@@ -75,7 +43,8 @@ pub(crate) fn prepare(parameters: Parameters) -> Result<PreparedFusedGromovWasse
         tolerance,
         maximum_iterations,
         timeout_seconds,
-    } = parameters;
+        out: _,
+    } = args;
     let input_bytes = embedding_spatial::read(&input)?;
     let input: Input = serde_json::from_slice(&input_bytes)?;
     let repository = &marklab::backend::python_backend_assets_root()?;

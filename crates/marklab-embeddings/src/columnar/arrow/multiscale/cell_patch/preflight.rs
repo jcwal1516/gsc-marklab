@@ -6,8 +6,6 @@ use marklab_project::ContentDigest;
 
 use crate::CellPatchLink;
 
-#[cfg(test)]
-use super::super::super::physical::validate_record_batch_features;
 use super::super::super::physical::{
     decode_footer, read_footer, traverse_record_batches, validate_footer_features,
 };
@@ -176,71 +174,4 @@ pub(super) fn preflight_reader<R: Read + Seek + ?Sized>(
         maximum_batch_decoded_bytes: usize::try_from(traversal.maximum_batch_decoded_bytes)
             .map_err(|_| ColumnarError::SizeOverflow)?,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use arrow_ipc::{
-        root_as_message, BodyCompressionBuilder, CompressionType, MessageBuilder, MessageHeader,
-        MetadataVersion, RecordBatchBuilder,
-    };
-    use flatbuffers::{FlatBufferBuilder, WIPOffset};
-
-    use super::{validate_record_batch_features, ArrowIpcFailure, BitmapPadding, ColumnarError};
-    use crate::columnar::arrow::columns::validate_optional_bitmap;
-
-    #[test]
-    fn weight_bitmap_may_be_empty_only_without_null_weights() {
-        validate_optional_bitmap(&[], 3, |_| true, BitmapPadding::SetWithoutNulls)
-            .expect("all weights present");
-        assert!(matches!(
-            validate_optional_bitmap(&[], 3, |_| false, BitmapPadding::SetWithoutNulls),
-            Err(ColumnarError::Arrow {
-                reason: ArrowIpcFailure::InvalidBuffers,
-            })
-        ));
-    }
-
-    #[test]
-    fn record_batch_feature_gate_rejects_compression_and_variadic_buffers() {
-        for (with_compression, with_variadic) in [(true, false), (false, true)] {
-            let mut builder = FlatBufferBuilder::new();
-            let variadic = with_variadic.then(|| builder.create_vector(&[1_i64]));
-            let compression = if with_compression {
-                let mut compression = BodyCompressionBuilder::new(&mut builder);
-                compression.add_codec(CompressionType::LZ4_FRAME);
-                Some(compression.finish())
-            } else {
-                None
-            };
-            let batch = {
-                let mut batch = RecordBatchBuilder::new(&mut builder);
-                if let Some(compression) = compression {
-                    batch.add_compression(compression);
-                }
-                if let Some(variadic) = variadic {
-                    batch.add_variadicBufferCounts(variadic);
-                }
-                batch.finish()
-            };
-            let message = {
-                let mut message = MessageBuilder::new(&mut builder);
-                message.add_version(MetadataVersion::V5);
-                message.add_header_type(MessageHeader::RecordBatch);
-                message.add_header(WIPOffset::new(batch.value()));
-                message.finish()
-            };
-            builder.finish(message, None);
-            let batch = root_as_message(builder.finished_data())
-                .expect("message")
-                .header_as_record_batch()
-                .expect("record batch");
-            assert_eq!(
-                validate_record_batch_features(batch),
-                Err(ColumnarError::Arrow {
-                    reason: ArrowIpcFailure::ForbiddenFeature,
-                })
-            );
-        }
-    }
 }

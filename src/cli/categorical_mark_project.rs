@@ -94,19 +94,7 @@ impl PreparedMarks {
 }
 
 pub(super) fn prepare(request: PrepareRequest<'_>) -> Result<(SpatialProject, PreparedMarks)> {
-    prepare_with_nucleus_area(request, false)
-}
-
-pub(super) fn prepare_nucleus_area(
-    request: PrepareRequest<'_>,
-) -> Result<(SpatialProject, PreparedMarks)> {
-    prepare_with_nucleus_area(request, true)
-}
-
-fn prepare_with_nucleus_area(
-    request: PrepareRequest<'_>,
-    include_nucleus_area: bool,
-) -> Result<(SpatialProject, PreparedMarks)> {
+    let include_nucleus_area = matches!(request.analysis, CategoricalAnalysis::ScalarVariogram);
     let source = request.source;
     let cells_before = source_artifact(&source.cells, SOURCE_CELLS_KIND)?;
     let window_before = source_artifact(&source.mask, SOURCE_WINDOW_KIND)?;

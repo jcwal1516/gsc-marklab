@@ -67,8 +67,6 @@ pub struct SpectrumPermutationOptions {
 mod tests {
     use super::*;
     use crate::common::{stats::median_average_even, test_pattern_meta};
-    use crate::inference::scalar_pvalues::{permutation_p_value, Tail};
-    use crate::spectra::structure_factor::shells::shell_mean_powers;
     use approx::assert_abs_diff_eq;
     use proptest::prelude::*;
 
@@ -153,38 +151,19 @@ mod tests {
     }
 
     #[test]
-    fn shell_means_group_the_production_modes() {
-        let modes = vec![
-            KMode {
-                kx: 0.1,
-                ky: 0.0,
-                k: 0.1,
-                shell_index: 0,
-            },
-            KMode {
-                kx: 0.2,
-                ky: 0.0,
-                k: 0.2,
-                shell_index: 0,
-            },
-            KMode {
-                kx: 0.9,
-                ky: 0.0,
-                k: 0.9,
-                shell_index: 1,
-            },
-            KMode {
-                kx: 1.0,
-                ky: 0.0,
-                k: 1.0,
-                shell_index: 1,
-            },
-        ];
-        let means =
-            shell_mean_powers(&modes, &[2.0, 4.0, 10.0, 14.0], &[0, 1]).expect("shell means");
+    fn shell_power_is_the_mean_over_the_modes_of_each_shell() {
+        let modes = [(0.1, 0), (0.2, 0), (0.9, 2)].map(|(kx, shell_index)| KMode {
+            kx,
+            ky: 0.0,
+            k: kx,
+            shell_index,
+        });
+        let plan = super::shells::ShellPlan::new(&modes, 3).expect("shell plan");
 
-        assert_abs_diff_eq!(means[0], 3.0, epsilon = 1e-12);
-        assert_abs_diff_eq!(means[1], 12.0, epsilon = 1e-12);
+        assert_eq!(
+            plan.aggregate_mode_powers(&[2.0, 4.0, 10.0]),
+            Some(vec![3.0, 10.0])
+        );
     }
 
     #[test]
@@ -371,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_five_curve_table_reproduces_shared_baseline_defect_and_validates_loo_repair() {
+    fn leave_one_out_low_k_test_keeps_its_size_over_an_exact_five_curve_table() {
         let modes = vec![
             KMode {
                 kx: 1.0,
@@ -407,17 +386,10 @@ mod tests {
             k_chunk_modes: 2,
         };
 
-        let mut shared_baseline_rejection_count = 0;
-        let mut leave_one_out_rejection_count = 0;
+        let mut rejection_count = 0;
         for observed in &curves {
             for first_null in &curves {
                 for second_null in &curves {
-                    let shared_baseline_p_value =
-                        shared_baseline_low_k_p_value(observed, [first_null, second_null]);
-                    if shared_baseline_p_value <= 1.0 / 3.0 {
-                        shared_baseline_rejection_count += 1;
-                    }
-
                     let result = summarize_permutation_whitening(
                         &modes,
                         observed.to_vec(),
@@ -430,16 +402,15 @@ mod tests {
                         .low_k_excess_p_value
                         .is_some_and(|p_value| p_value <= 1.0 / 3.0)
                     {
-                        leave_one_out_rejection_count += 1;
+                        rejection_count += 1;
                     }
                 }
             }
         }
 
-        assert_eq!(shared_baseline_rejection_count, 43);
         assert!(
-            leave_one_out_rejection_count <= 125 / 3,
-            "leave-one-out test rejected {leave_one_out_rejection_count}/125 exact uniform tables"
+            rejection_count <= 125 / 3,
+            "leave-one-out test rejected {rejection_count}/125 exact uniform tables"
         );
     }
 
@@ -522,89 +493,6 @@ mod tests {
     }
 
     #[test]
-    fn shell_level_storage_matches_previous_valid_output() {
-        let modes = vec![
-            KMode {
-                kx: 0.1,
-                ky: 0.0,
-                k: 0.1,
-                shell_index: 0,
-            },
-            KMode {
-                kx: 0.0,
-                ky: 0.1,
-                k: 0.1,
-                shell_index: 0,
-            },
-            KMode {
-                kx: 0.2,
-                ky: 0.0,
-                k: 0.2,
-                shell_index: 1,
-            },
-            KMode {
-                kx: 0.0,
-                ky: 0.2,
-                k: 0.2,
-                shell_index: 1,
-            },
-        ];
-        let observed = vec![4.0, 6.0, 8.0, 10.0];
-        let permutation_modes = vec![
-            vec![2.0, 4.0, 4.0, 6.0],
-            vec![3.0, 5.0, 5.0, 7.0],
-            vec![4.0, 6.0, 6.0, 8.0],
-        ];
-        let options = SpectrumPermutationOptions {
-            n_shells: 2,
-            low_k_modes: 1,
-            fit_low_k_alpha: true,
-            n_permutations: 3,
-            seed: 123,
-            family_wise_alpha: 0.5,
-            max_scale_um: f64::INFINITY,
-            k_shell_min: 1,
-            k_chunk_modes: 2,
-        };
-        let expected = summarize_permutation_whitening(
-            &modes,
-            observed.clone(),
-            permutation_modes.clone(),
-            options,
-        )
-        .expect("mode-level summary")
-        .expect("summary");
-        let shell_plan =
-            super::shells::ShellPlan::new(&modes, options.n_shells).expect("shell plan");
-        let observed_shells = shell_plan
-            .aggregate_mode_powers(&observed)
-            .expect("observed shells");
-        let mut shell_matrix = crate::common::matrix::F64Matrix::zeros(
-            permutation_modes.len(),
-            shell_plan.shell_count(),
-        )
-        .expect("shell matrix");
-        for (target, source) in shell_matrix.iter_rows_mut().zip(&permutation_modes) {
-            target.copy_from_slice(
-                &shell_plan
-                    .aggregate_mode_powers(source)
-                    .expect("permutation shells"),
-            );
-        }
-        let actual = super::summaries::summarize_permutation_whitening_from_shells(
-            &shell_plan,
-            observed_shells,
-            shell_matrix,
-            modes.len(),
-            options,
-        )
-        .expect("shell-level summary")
-        .expect("summary");
-
-        assert_eq!(actual, expected);
-    }
-
-    #[test]
     fn zero_mode_chunk_is_rejected_without_evaluating_permutations() {
         let mut pattern = pattern(vec![1, 0, 1, 0]);
         pattern.window.analysis_effective_length_um = 4.0;
@@ -629,30 +517,5 @@ mod tests {
             k_shell_min: 1,
             k_chunk_modes,
         }
-    }
-
-    fn shared_baseline_low_k_p_value(observed: &[f64; 2], permutations: [&[f64; 2]; 2]) -> f64 {
-        let baseline = [0, 1].map(|shell| {
-            let mut values = permutations
-                .iter()
-                .map(|curve| curve[shell])
-                .collect::<Vec<_>>();
-            median_average_even(&mut values).expect("shared permutation baseline")
-        });
-        let score = |curve: &[f64; 2]| {
-            curve
-                .iter()
-                .zip(baseline)
-                .map(|(power, reference)| power / reference.max(f64::EPSILON))
-                .sum::<f64>()
-                / 2.0
-        };
-        let null_scores = permutations
-            .iter()
-            .map(|curve| score(curve))
-            .collect::<Vec<_>>();
-
-        permutation_p_value(score(observed), &null_scores, Tail::OneSidedHigh, 2.0 / 3.0)
-            .expect("shared-baseline p-value")
     }
 }

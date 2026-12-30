@@ -251,7 +251,9 @@ mod tests {
         assert_eq!(output.n_edges, 2);
         assert_eq!(output.label_count, 3);
         assert_eq!(output.label_pair_scores[0].observed_edges, 1);
-        assert!(output.label_pair_scores[0].message_passing_score > 0.0);
+        // By hand: after two rounds the (lymphocyte, abnormal) shares are h1 (3/8, 1/2),
+        // m1 (1/4, 1/2) and m2 (1/8, 1/2), so the edges score 5/16 and 3/16.
+        assert_eq!(output.label_pair_scores[0].message_passing_score, 0.25);
         assert_eq!(output.below_registration_resolution_edge_fraction, 1.0);
     }
 }

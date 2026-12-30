@@ -23,7 +23,6 @@ impl StoredAnalysis for TranslationPairCorrelationResult {
     const TEXTS: DocumentTexts = DocumentTexts {
         decoded: "translation pair-correlation result",
         encoded: "translation pair-correlation result",
-        normalized: None,
         format_error: "translation pair-correlation format differs",
         workflow_error: "translation pair-correlation workflow identity is invalid",
     };

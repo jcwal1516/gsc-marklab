@@ -237,6 +237,30 @@ pub(super) fn ht_contrast(
     Ok(statistic)
 }
 
+/// Bound on the absolute rounding error of `ht_contrast`, shared by every assignment.
+pub(super) fn ht_contrast_error(
+    high: JointBinaryExposure,
+    low: JointBinaryExposure,
+    units: &[CausalUnit],
+    probabilities: &[[f64; 4]],
+) -> f64 {
+    let summed_magnitude = [high, low]
+        .into_iter()
+        .map(|target| {
+            let index = exposure_index(target);
+            let eligible = probabilities.iter().filter(|row| row[index] > 0.0).count();
+            units
+                .iter()
+                .zip(probabilities)
+                .filter(|(_, row)| row[index] > 0.0)
+                .map(|(unit, row)| unit.outcome.abs() / row[index])
+                .sum::<f64>()
+                / eligible as f64
+        })
+        .sum::<f64>();
+    (units.len() + 5) as f64 * f64::EPSILON * summed_magnitude
+}
+
 pub(super) const fn exposure(own_treated: bool, neighbor_any_treated: bool) -> JointBinaryExposure {
     JointBinaryExposure {
         own_treated,

@@ -475,13 +475,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn request_rejects_nonstandardized_weights() {
-        let mut spec = fixture();
-        spec.weights[0] = 0.5;
-        assert!(matches!(
-            SarFitWorkerRequest::new(spec, sampling(), "lock".into(), "worker".into(), 180),
-            Err(BayesError::InvalidSpec(_))
-        ));
+    fn request_rejects_unstandardized_rows_and_self_weights() {
+        // Row 0 is [0, 1, 0, ...]: the first case breaks only its sum, the second only its diagonal.
+        for changed in [[0.0, 0.5], [0.5, 0.5]] {
+            let mut spec = fixture();
+            spec.weights[..2].copy_from_slice(&changed);
+            match SarFitWorkerRequest::new(spec, sampling(), "lock".into(), "worker".into(), 180) {
+                Err(BayesError::InvalidSpec(message)) => assert_eq!(
+                    message,
+                    "SAR fit weights must be zero-diagonal and row standardized without islands"
+                ),
+                _ => panic!("accepted {changed:?}"),
+            }
+        }
     }
 
     #[test]

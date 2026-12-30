@@ -701,7 +701,7 @@ pub(crate) struct ReplicatedLgcpArgs {
     #[arg(long)]
     pub(in crate::bayes) input: PathBuf,
     /// Declared sharing policy for latent fields across replicates.
-    #[arg(long)]
+    #[arg(long, value_parser = ["independent-replicate-fields", "shared-plus-replicate"])]
     pub(in crate::bayes) field_policy: String,
     /// Prior standard deviation of the global mean.
     #[arg(long)]

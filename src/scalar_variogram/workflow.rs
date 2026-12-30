@@ -1,6 +1,6 @@
 use crate::result_vocabulary::{EdgeCorrection, VariogramInferenceStatus, VariogramMultiplicity};
 use marklab_cohort::{InferenceAlternative, InferenceDesign};
-use marklab_numerics::extreme_rank_length_envelope;
+use marklab_numerics::extreme_rank_length_envelope_with_rounding;
 
 use super::{
     evaluation::evaluate_curve,
@@ -212,8 +212,27 @@ pub fn scalar_semivariogram_permutation(
                 .collect::<Result<Vec<_>, _>>()?,
         );
     }
-    let envelope = extreme_rank_length_envelope(&observed_eligible, &null_curves, design.alpha)
-        .map_err(|error| ScalarVariogramError::Inference(error.to_string()))?;
+    // Differences of single-precision marks are nearly exact; squaring, summing and dividing them
+    // loses fewer than eight units of 2^-53.
+    let rounding = observed_eligible
+        .iter()
+        .enumerate()
+        .map(|(point, observed)| {
+            null_curves
+                .iter()
+                .fold(*observed, |largest, curve| largest.max(curve[point]))
+                * 4.0
+                * f64::EPSILON
+        })
+        .collect::<Vec<_>>();
+    let envelope = extreme_rank_length_envelope_with_rounding(
+        &observed_eligible,
+        &null_curves,
+        design.alpha,
+        &vec![true; observed_eligible.len()],
+        &rounding,
+    )
+    .map_err(|error| ScalarVariogramError::Inference(error.to_string()))?;
     let mut eligible_position = vec![None; bins.len()];
     for (position, (index, _)) in eligible.iter().enumerate() {
         eligible_position[*index] = Some(position);

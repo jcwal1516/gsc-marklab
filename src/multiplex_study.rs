@@ -13,7 +13,7 @@ pub use workflow::{
 pub use model::MultiplexStudyResult;
 pub(crate) use preparation::{
     check_cell_ids_across_slides, file_slide_cells, recipe_directory, recipe_slide_cells,
-    validate_recipe_slides, CellBudget,
+    validate_recipe_slides, CellBudget, MAXIMUM_RECIPE_BYTES,
 };
 pub use publication::publish_multiplex_study;
 

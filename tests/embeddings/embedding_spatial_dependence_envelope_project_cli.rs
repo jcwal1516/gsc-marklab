@@ -178,7 +178,7 @@ fn embedding_spatial_envelope_is_bounded_then_replays_exact_direct_bytes() {
         &[&input, &bins],
         configuration,
     );
-    assert_eq!(identity["scheduler_output_limit_bytes"], 1024 * 1024);
+    assert_eq!(identity["scheduler_output_limit_bytes"], 128 * 1024 * 1024);
     let execution_policy = b"serial;complete-vector-within-stratum-random-labeling;physical-distance-bins;canonical-erl;curve=vector_semivariogram;permutations=20;alpha_bits=4587366580439587226;seed=991;maximum_points=8;maximum_dimension=2;maximum_pair_visits=252;memory_budget_mib=8";
     assert_eq!(
         identity["execution_policy_digest"],

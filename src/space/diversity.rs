@@ -6,6 +6,7 @@ use super::map::check_map;
 use super::{
     invalid, SpaceError, SpaceInput, SpaceMapResult, SPACE_FORMAT_VERSION, SPACE_REFERENCE_COMMIT,
 };
+use crate::common::finite::canonical_zero;
 
 pub const SPACE_DIVERSITY_FORMAT: &str = "marklab.space_diversity_result";
 
@@ -393,11 +394,13 @@ fn regularized(shares: &[f64], tiny: f64) -> Vec<f64> {
 }
 
 fn entropy(shares: &[f64]) -> f64 {
-    -shares
-        .iter()
-        .filter(|share| **share > 0.0)
-        .map(|share| share * share.log2())
-        .sum::<f64>()
+    canonical_zero(
+        -shares
+            .iter()
+            .filter(|share| **share > 0.0)
+            .map(|share| share * share.log2())
+            .sum::<f64>(),
+    )
 }
 
 fn percentages(shares: &[f64]) -> Vec<f64> {

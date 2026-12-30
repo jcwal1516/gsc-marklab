@@ -160,6 +160,17 @@ fn vectors(rows: usize, dimension: i32) -> RecordBatch {
     .expect("vectors")
 }
 
+/// Files from other writers. Their first five columns can be decoded.
+const REFERENCE_FILES: [(&str, &[u8]); 4] = [
+    ("Snappy", include_bytes!("fixtures/pyarrow-snappy.parquet")),
+    (
+        "deltas",
+        include_bytes!("fixtures/pyarrow-delta-gzip.parquet"),
+    ),
+    ("polars", include_bytes!("fixtures/polars-zstd.parquet")),
+    ("DuckDB", include_bytes!("fixtures/duckdb-brotli.parquet")),
+];
+
 #[test]
 fn files_from_other_writers_are_read() {
     let rows = 0..300_i64;
@@ -182,16 +193,7 @@ fn files_from_other_writers_are_read() {
             rows.map(|row| Some(row).filter(present).map(|row| row % 3 == 0)),
         )),
     ];
-    let files: [(&str, &[u8]); 4] = [
-        ("Snappy", include_bytes!("fixtures/pyarrow-snappy.parquet")),
-        (
-            "deltas",
-            include_bytes!("fixtures/pyarrow-delta-gzip.parquet"),
-        ),
-        ("polars", include_bytes!("fixtures/polars-zstd.parquet")),
-        ("DuckDB", include_bytes!("fixtures/duckdb-brotli.parquet")),
-    ];
-    for (name, bytes) in files {
+    for (name, bytes) in REFERENCE_FILES {
         let open = || ParquetRecordBatchReaderBuilder::try_new(Cursor::new(bytes)).expect(name);
         // Dates and lists stay in the schema, but selecting them is an error.
         for column in [5, 6] {
@@ -330,15 +332,25 @@ fn column(footer: &mut format::FileMetaData) -> &mut format::ColumnMetaData {
 #[test]
 fn damaged_files_are_errors_or_other_values_but_never_panics() {
     let batch = table(10);
-    for data_page_v2 in [false, true] {
-        let bytes = write(&batch, small_pages(data_page_v2, true));
+    let own = [false, true].map(|version| write(&batch, small_pages(version, true)));
+    let own = own
+        .iter()
+        .map(|bytes| (bytes.as_slice(), batch.num_columns()));
+    let drain = |bytes: &[u8], columns: usize| {
+        ParquetRecordBatchReaderBuilder::try_new(Cursor::new(bytes))?
+            .with_projection((0..columns).collect())
+            .build()?
+            .try_for_each(|batch| batch.map(drop))
+    };
+    for (bytes, columns) in own.chain(REFERENCE_FILES.map(|(_, bytes)| (bytes, 5))) {
+        drain(bytes, columns).expect("undamaged file");
         for length in (0..bytes.len()).step_by(7) {
-            assert!(read(&bytes[..length]).is_err(), "{length} bytes");
+            assert!(drain(&bytes[..length], columns).is_err(), "{length} bytes");
         }
         for position in (0..bytes.len()).step_by(3) {
-            let mut damaged = bytes.clone();
+            let mut damaged = bytes.to_vec();
             damaged[position] ^= 1 << (position % 8);
-            let _ = read(&damaged);
+            let _ = drain(&damaged, columns);
         }
     }
 }

@@ -73,7 +73,7 @@ fn blocked_cohort_mmd_is_bounded_then_replays_exact_direct_bytes() {
             "A", "B", "linear", "none", "unbiased", "19", "47", "8", "2", "64", "1280", "8",
         ],
     );
-    assert_eq!(identity["scheduler_output_limit_bytes"], 1024 * 1024);
+    assert_eq!(identity["scheduler_output_limit_bytes"], 128 * 1024 * 1024);
     let execution_policy = b"serial;patient-label-permutation;optional-exact-exchangeability-blocks;inclusive-plus-one-high-tail;kernel=linear;bandwidth_bits=none;estimator=unbiased;permutations=19;seed=47;maximum_patients=8;maximum_features=2;maximum_kernel_elements=64;maximum_mmd_evaluations=1280;memory_budget_mib=8";
     assert_eq!(
         identity["execution_policy_digest"],

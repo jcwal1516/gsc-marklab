@@ -90,11 +90,8 @@ fn conditional_multitype_mark_sbc_uses_exact_finite_state_generation() {
         .abs()
             < 1e-12
     );
-    assert_eq!(
-        result["replicates"].as_array().unwrap().len()
-            + result["failures"].as_array().unwrap().len(),
-        20
-    );
+    assert_eq!(result["replicates"].as_array().unwrap().len(), 20);
+    assert_eq!(result["fit_state"], "complete", "{result}");
     assert_eq!(result["diagnostics"].as_array().unwrap().len(), 10);
     assert_eq!(result["statistical_unit"], "one_fixed_location_pattern");
 }

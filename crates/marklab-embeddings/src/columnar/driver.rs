@@ -730,14 +730,7 @@ format_entity!(
         encoding,
         SpatialArtifactRole::Footprint,
         summary,
-        {
-            let mut ids = vec![
-                context.footprints.expected_patches_artifact_id(),
-                context.footprints.patch_context_artifact_id(),
-            ];
-            ids.sort_unstable();
-            ids
-        }
+        super::multiscale::footprint_dependencies(context.footprints)
     )
 );
 
@@ -756,15 +749,12 @@ format_entity!(
         context.footprints,
         context.overlap
     ),
-    |context, summary, encoding| spatial_draft(encoding, SpatialArtifactRole::Overlap, summary, {
-        let mut ids = vec![
-            context.overlap.expected_patches_artifact_id(),
-            context.footprints.patch_context_artifact_id(),
-            context.overlap.patch_footprints_artifact_id(),
-        ];
-        ids.sort_unstable();
-        ids
-    })
+    |context, summary, encoding| spatial_draft(
+        encoding,
+        SpatialArtifactRole::Overlap,
+        summary,
+        super::multiscale::overlap_dependencies(context.footprints, context.overlap)
+    )
 );
 
 format_entity!(
@@ -900,14 +890,7 @@ format_entity!(
         encoding,
         SpatialArtifactRole::Footprint,
         summary,
-        {
-            let mut ids = vec![
-                context.footprints.expected_patches_artifact_id(),
-                context.footprints.patch_context_artifact_id(),
-            ];
-            ids.sort_unstable();
-            ids
-        }
+        super::multiscale::footprint_dependencies(context.footprints)
     )
 );
 
@@ -926,15 +909,12 @@ format_entity!(
         context.footprints,
         context.overlap
     ),
-    |context, summary, encoding| spatial_draft(encoding, SpatialArtifactRole::Overlap, summary, {
-        let mut ids = vec![
-            context.overlap.expected_patches_artifact_id(),
-            context.footprints.patch_context_artifact_id(),
-            context.overlap.patch_footprints_artifact_id(),
-        ];
-        ids.sort_unstable();
-        ids
-    })
+    |context, summary, encoding| spatial_draft(
+        encoding,
+        SpatialArtifactRole::Overlap,
+        summary,
+        super::multiscale::overlap_dependencies(context.footprints, context.overlap)
+    )
 );
 
 format_entity!(

@@ -1,8 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use marklab_bayes::{
-    sha256_hex, NormalMeanInputIdentity, NormalMeanSpec, NormalMeanWorkerRequest, NutsSamplingSpec,
-    WorkerResult,
+    sha256_hex, NormalMeanInputIdentity, NormalMeanSpec, NormalMeanWorkerRequest, WorkerResult,
 };
 use serde::Deserialize;
 
@@ -11,62 +10,38 @@ use super::Prepared;
 use super::{cli_schema::NormalMeanArgs, publish_json, CliError};
 
 pub(super) fn run(args: NormalMeanArgs) -> Result<(), CliError> {
-    let NormalMeanArgs {
-        input: input_path,
-        prior_mean,
-        prior_sd,
-        known_sigma,
-        nuts,
-        timeout_seconds,
-        out: output_path,
-    } = args;
-    let sampling = nuts.spec();
-    let prepared = prepare_normal_mean(
-        input_path,
-        prior_mean,
-        prior_sd,
-        known_sigma,
-        sampling,
-        timeout_seconds,
-    )?;
+    let prepared = prepare_normal_mean(&args)?;
     let worker_result = execute_normal_mean(&prepared)?;
     let fit = worker_result.into_fit(prepared.request, prepared.input_identity);
-    publish_json(&output_path, &fit)
+    publish_json(&args.out, &fit)
 }
 
 const WORKER: &str = "marklab_pymc_worker.py";
 
 pub(crate) type PreparedNormalMean = Prepared<NormalMeanWorkerRequest, NormalMeanInputIdentity>;
 
-pub(crate) fn prepare_normal_mean(
-    input_path: PathBuf,
-    prior_mean: f64,
-    prior_sd: f64,
-    known_sigma: f64,
-    sampling: NutsSamplingSpec,
-    timeout_seconds: u64,
-) -> Result<PreparedNormalMean, CliError> {
-    let observations = read_observations(&input_path)?;
+pub(crate) fn prepare_normal_mean(args: &NormalMeanArgs) -> Result<PreparedNormalMean, CliError> {
+    let observations = read_observations(&args.input)?;
     let repository = &marklab::backend::python_backend_assets_root()?;
     let identity = worker_identity(repository, WORKER)?;
     let request = NormalMeanWorkerRequest::new(
         &NormalMeanSpec {
-            prior_mean,
-            prior_sd,
-            known_sigma,
+            prior_mean: args.prior_mean,
+            prior_sd: args.prior_sd,
+            known_sigma: args.known_sigma,
             observations: observations.clone(),
         },
-        sampling,
+        args.nuts.spec(),
         identity.environment_lock_sha256,
         identity.worker_sha256,
-        timeout_seconds,
+        args.timeout_seconds,
     )?;
     let input_identity = NormalMeanInputIdentity {
-        path: input_path.display().to_string(),
+        path: args.input.display().to_string(),
         observation_count: observations.len(),
         observations_sha256: observations_digest(&observations),
     };
-    Prepared::new(request, input_identity, timeout_seconds)
+    Prepared::new(request, input_identity, args.timeout_seconds)
 }
 
 pub(crate) fn execute_normal_mean(prepared: &PreparedNormalMean) -> Result<WorkerResult, CliError> {

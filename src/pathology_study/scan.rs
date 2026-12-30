@@ -3,9 +3,11 @@ use crate::{
     common::seeds::{derive_seed, SeedEndpoint},
     geom::{spatial_index::SpatialIndex2D, window::polygon_vertices},
     permutation::stratified::StratifiedPermutationPlan,
+    spatial_config::valid_radius,
     ObservationWindow2D, Result,
 };
 use geo::{Coord, LineString, Polygon};
+use marklab_core::Enclosure;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -108,9 +110,7 @@ pub fn analyze_pathology_scan(bytes: &[u8]) -> Result<PathologyScanResult> {
             != d.eligible_phenotypes.len()
         || d.radii_um.is_empty()
         || d.radii_um.len() > 64
-        || d.radii_um
-            .iter()
-            .any(|r| !r.is_finite() || *r <= 0.0 || !(r * r).is_finite())
+        || !d.radii_um.iter().copied().all(valid_radius)
         || d.radii_um.windows(2).any(|r| r[0] >= r[1])
         || !(1..=100_000).contains(&d.permutations)
         || !(0.0 < d.alpha && d.alpha < 0.5)
@@ -266,6 +266,12 @@ fn analyze_slide(
         &labels,
         &strata.iter().map(|i| *i as u64).collect::<Vec<_>>(),
     )?;
+    // The summed terms add up to at most ln(n) for each cell, and every addition over the four
+    // terms and the strata rounds a partial sum. Expected counts add four units of 2^-52 for
+    // each cell.
+    let population = cells.len() as f64;
+    let error = population * f64::EPSILON * (4.0 + (3.0 + names.len() as f64) * population.ln());
+    let observed_bounds = Enclosure::around(observed, error);
     let mut randomized = Vec::with_capacity(cells.len());
     let mut stratum_labels = Vec::with_capacity(plan.maximum_stratum_size());
     for replicate in 0..d.permutations {
@@ -282,7 +288,8 @@ fn analyze_slide(
             &cases,
             &mut scratch,
         )?;
-        result.exceedances += usize::from(score >= observed);
+        result.exceedances +=
+            usize::from(Enclosure::around(score, error).at_least(observed_bounds));
     }
     result.permutations_completed = d.permutations;
     result.p_global = Some((result.exceedances + 1) as f64 / (d.permutations + 1) as f64);

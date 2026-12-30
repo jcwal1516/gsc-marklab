@@ -32,6 +32,24 @@ pub fn extreme_rank_length_envelope_with_eligibility<C: AsRef<[f64]>>(
     alpha: f64,
     eligible: &[bool],
 ) -> Result<ExtremeRankLengthEnvelope, NumericsError> {
+    extreme_rank_length_envelope_with_rounding(
+        observed,
+        permutations,
+        alpha,
+        eligible,
+        &vec![0.0; observed.len()],
+    )
+}
+
+/// Envelope that ranks curves as tied at a point where they differ by no more than rounding.
+/// `rounding` bounds the absolute error of any curve at each point.
+pub fn extreme_rank_length_envelope_with_rounding<C: AsRef<[f64]>>(
+    observed: &[f64],
+    permutations: &[C],
+    alpha: f64,
+    eligible: &[bool],
+    rounding: &[f64],
+) -> Result<ExtremeRankLengthEnvelope, NumericsError> {
     let curves = || std::iter::once(observed).chain(permutations.iter().map(AsRef::as_ref));
     if observed.is_empty()
         || permutations.is_empty()
@@ -49,6 +67,11 @@ pub fn extreme_rank_length_envelope_with_eligibility<C: AsRef<[f64]>>(
             "ERL eligibility must match the curve length and select at least one point".into(),
         ));
     }
+    if rounding.len() != observed.len() || rounding.iter().any(|error| error.is_nan()) {
+        return Err(NumericsError::Invalid(
+            "ERL rounding errors must match the curve length".into(),
+        ));
+    }
     let eligible_points = (0..observed.len())
         .filter(|point| eligible[*point])
         .collect::<Vec<_>>();
@@ -57,7 +80,7 @@ pub fn extreme_rank_length_envelope_with_eligibility<C: AsRef<[f64]>>(
     for (column, point) in eligible_points.iter().enumerate() {
         let values = curves().map(|curve| curve[*point]).collect::<Vec<_>>();
         let rows = rank_vectors.chunks_exact_mut(eligible_points.len());
-        for (row, rank) in rows.zip(average_ranks(&values)) {
+        for (row, rank) in rows.zip(average_ranks(&values, rounding[*point])) {
             row[column] = rank.min(curve_count as f64 + 1.0 - rank);
         }
     }
@@ -108,19 +131,29 @@ pub fn extreme_rank_length_envelope_with_eligibility<C: AsRef<[f64]>>(
     })
 }
 
-fn average_ranks(values: &[f64]) -> Vec<f64> {
+/// Groups the positions of values that an absolute error cannot tell apart, in increasing order.
+pub fn tie_classes(values: &[f64], error: f64) -> Vec<Vec<usize>> {
     let mut order = (0..values.len()).collect::<Vec<_>>();
     order.sort_by(|left, right| values[*left].total_cmp(&values[*right]));
+    let mut classes = Vec::<Vec<usize>>::new();
+    let mut reach = f64::NEG_INFINITY;
+    for index in order {
+        match classes.last_mut() {
+            Some(class) if values[index] - error <= reach => class.push(index),
+            _ => classes.push(vec![index]),
+        }
+        reach = values[index] + error;
+    }
+    classes
+}
+
+fn average_ranks(values: &[f64], error: f64) -> Vec<f64> {
     let mut ranks = vec![0.0; values.len()];
     let mut start = 0;
-    while start < order.len() {
-        let mut end = start + 1;
-        while end < order.len() && values[order[end]] == values[order[start]] {
-            end += 1;
-        }
-        let average = (start + 1 + end) as f64 / 2.0;
-        for index in &order[start..end] {
-            ranks[*index] = average;
+    for class in tie_classes(values, error) {
+        let end = start + class.len();
+        for index in class {
+            ranks[index] = (start + 1 + end) as f64 / 2.0;
         }
         start = end;
     }
@@ -177,7 +210,15 @@ mod tests {
 
     #[test]
     fn erl_pointwise_ties() {
-        assert_eq!(average_ranks(&[1.0, 1.0, 3.0, 4.0]), [1.5, 1.5, 3.0, 4.0]);
-        assert_eq!(average_ranks(&[2.0, 2.0, 2.0]), [2.0, 2.0, 2.0]);
+        assert_eq!(
+            average_ranks(&[1.0, 1.0, 3.0, 4.0], 0.0),
+            [1.5, 1.5, 3.0, 4.0]
+        );
+        assert_eq!(average_ranks(&[2.0, 2.0, 2.0], 0.0), [2.0, 2.0, 2.0]);
+        // 0.1 + 0.2 and 0.3 tie in exact arithmetic; the next value is distinct.
+        assert_eq!(
+            average_ranks(&[0.3, 0.1 + 0.2, 0.3 + 1.0e-12], f64::EPSILON),
+            [1.5, 1.5, 3.0]
+        );
     }
 }

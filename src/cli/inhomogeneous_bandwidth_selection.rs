@@ -39,7 +39,7 @@ pub struct Request {
 }
 
 pub(super) fn run_project(request: Request) -> Result<()> {
-    let (mut project, pattern, window) = prepare(PrepareRequest {
+    let (mut project, pattern, window, _) = prepare(PrepareRequest {
         source: &request.source,
         memory_budget_mib: request.intensity.memory_budget_mib,
         store_id: "gaussian-bandwidth-selected-spatial-store",

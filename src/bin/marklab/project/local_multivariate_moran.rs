@@ -6,11 +6,10 @@ use marklab::autocorrelation::{LocalMultivariateMoranLimits, LocalMultivariateMo
 use marklab_project::ContentDigest;
 use marklab_workflow::NodeError;
 
-use super::cli_schema::LocalMultivariateMoranProjectArgs;
 use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    result_check::within_one_ulp,
-    CliError,
+    result_check::{is_permutation_p_value, within_one_ulp},
+    CliError, InProject,
 };
 use crate::local_multivariate::{self, PreparedLocalMultivariateMoran};
 
@@ -19,27 +18,29 @@ const WINDOW_KIND: &str = "application/vnd.marklab.source.observation-window+geo
 const OUTPUT_KIND: &str = "application/vnd.marklab.local-multivariate-moran+json;version=2";
 const IMPLEMENTATION_IDENTITY: &str = "marklab-project-local-multivariate-moran-node-v2";
 
-pub(super) fn run(args: LocalMultivariateMoranProjectArgs) -> Result<(), CliError> {
-    let LocalMultivariateMoranProjectArgs {
+pub(super) fn run(args: InProject<local_multivariate::Arguments>) -> Result<(), CliError> {
+    let InProject {
         project: project_path,
-        input: input_path,
-        window: window_path,
-        radius_um,
-        permutations,
-        seed,
-        maximum_points,
-        maximum_dimension,
-        maximum_directed_edges,
-        maximum_permutation_edge_evaluations,
-        memory_budget_mib,
-        out: output_path,
+        command:
+            local_multivariate::Arguments {
+                input: input_path,
+                window: window_path,
+                radius_um,
+                permutations,
+                seed,
+                maximum_points,
+                maximum_dimension,
+                maximum_directed_edges,
+                maximum_permutation_edge_evaluations,
+                memory_budget_mib,
+                out: output_path,
+            },
     } = args;
     const LABEL: &str = "local multivariate Moran sources";
     let memory_budget_bytes = memory_budget(memory_budget_mib)?;
     let sources = Source::identify_all([input_path, window_path], &[INPUT_KIND, WINDOW_KIND])?;
     let prepared =
-        local_multivariate::prepare(sources[0].path(), sources[1].path(), memory_budget_bytes)
-            .map_err(|error| CliError::Input(error.to_string()))?;
+        local_multivariate::prepare(sources[0].path(), sources[1].path(), memory_budget_bytes)?;
     Source::ensure_all_unchanged(&sources, LABEL)?;
     let (analysis, contract) = LocalMultivariateMoran::new(
         prepared,
@@ -148,7 +149,6 @@ impl LocalMultivariateMoran {
             .iter()
             .map(|row| row.statistic.abs())
             .fold(0.0_f64, f64::max);
-        let denominator = self.permutations as f64 + 1.0;
         if result.format != "marklab.local_multivariate_moran"
             || result.version != 1
             || result.statistical_unit != marklab::autocorrelation::MoranStatisticalUnit::CompleteMultivariateMarkRow
@@ -188,18 +188,12 @@ impl LocalMultivariateMoran {
                 })
             || !result.global_max_abs_statistic.is_finite()
             || !within_one_ulp(result.global_max_abs_statistic, maximum)
-            || !result.global_max_abs_p_value.is_finite()
-            || !(0.0..=1.0).contains(&result.global_max_abs_p_value)
-            || !permutation_probability(result.global_max_abs_p_value, denominator)
+            || !is_permutation_p_value(result.global_max_abs_p_value, self.permutations)
             || result.locations.iter().any(|row| {
                 !row.statistic.is_finite()
-                    || !row.raw_p_value.is_finite()
-                    || !row.adjusted_p_value.is_finite()
                     || row.raw_p_value > row.adjusted_p_value
-                    || !(0.0..=1.0).contains(&row.raw_p_value)
-                    || !(0.0..=1.0).contains(&row.adjusted_p_value)
-                    || !permutation_probability(row.raw_p_value, denominator)
-                    || !permutation_probability(row.adjusted_p_value, denominator)
+                    || !is_permutation_p_value(row.raw_p_value, self.permutations)
+                    || !is_permutation_p_value(row.adjusted_p_value, self.permutations)
             })
         {
             return Err(NodeError::decode(std::io::Error::new(
@@ -211,19 +205,13 @@ impl LocalMultivariateMoran {
     }
 
     fn execute(&self) -> Result<LocalMultivariateMoranResult, NodeError> {
-        let result = local_multivariate::evaluate(
+        local_multivariate::evaluate(
             &self.prepared,
             self.radius_um,
             self.permutations,
             self.seed,
             self.limits,
         )
-        .map_err(NodeError::execution)?;
-        local_multivariate::canonical_result_codec(result).map_err(NodeError::execution)
+        .map_err(NodeError::execution)
     }
-}
-
-fn permutation_probability(value: f64, denominator: f64) -> bool {
-    let count = value * denominator;
-    (count - count.round()).abs() <= 1e-9 && count >= 1.0 && count <= denominator
 }

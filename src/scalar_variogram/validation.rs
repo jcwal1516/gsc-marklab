@@ -4,7 +4,7 @@ use marklab_project::ContentDigest;
 
 use super::{ScalarVariogramBin, ScalarVariogramError};
 use crate::{
-    common::finite::coordinate_key,
+    common::{digest::DigestFields, finite::coordinate_key},
     geom::window::ObservationWindow2D,
     scalar_mark::{DeclaredScalarPatternInput, ScalarMarkId},
 };
@@ -84,26 +84,21 @@ pub(crate) fn pair_plan_digest(
     bins: &[ScalarVariogramBin],
 ) -> ContentDigest {
     let pattern = input.pattern();
-    let mut fields = vec![
-        b"marklab-scalar-variogram-pair-plan-v1".to_vec(),
-        input.coordinate_frame_id().as_str().as_bytes().to_vec(),
-        window.descriptor().logical_digest.as_bytes().to_vec(),
-        mark_id.as_str().as_bytes().to_vec(),
-        declared_input_digest.as_bytes().to_vec(),
-    ];
+    let mut fields = DigestFields::new(b"marklab-scalar-variogram-pair-plan-v1")
+        .bytes(input.coordinate_frame_id().as_str().as_bytes())
+        .bytes(window.descriptor().logical_digest.as_bytes())
+        .bytes(mark_id.as_str().as_bytes())
+        .bytes(declared_input_digest.as_bytes());
     for ((cell_id, x), y) in input
         .cell_ids()
         .iter()
         .zip(&pattern.x_um)
         .zip(&pattern.y_um)
     {
-        fields.push(cell_id.as_str().as_bytes().to_vec());
-        fields.push(x.to_bits().to_be_bytes().to_vec());
-        fields.push(y.to_bits().to_be_bytes().to_vec());
+        fields = fields.bytes(cell_id.as_str().as_bytes()).floats(&[*x, *y]);
     }
     for bin in bins {
-        fields.push(bin.lower_um.to_bits().to_be_bytes().to_vec());
-        fields.push(bin.upper_um.to_bits().to_be_bytes().to_vec());
+        fields = fields.floats(&[bin.lower_um, bin.upper_um]);
     }
-    ContentDigest::from_framed(fields.iter().map(Vec::as_slice))
+    fields.finish()
 }

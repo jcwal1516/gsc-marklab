@@ -11,7 +11,7 @@ mod parquet;
 mod resources;
 mod stock;
 
-pub(crate) use resources::estimate_materialized_table_bytes;
+pub(crate) use resources::{embedding_decoded_bytes, estimate_materialized_table_bytes};
 
 pub use arrow::{
     preflight_cell_embedding_row_link_arrow_bytes, preflight_cell_embedding_table_arrow_bytes,

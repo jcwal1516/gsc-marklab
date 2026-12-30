@@ -2,7 +2,10 @@ use marklab_project::ContentDigest;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::marks::{DeclaredScalarPatternInput, ScalarMarkId};
+use crate::{
+    categorical_neighborhood_mixing::entropy_nats,
+    marks::{DeclaredScalarPatternInput, ScalarMarkId},
+};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -165,11 +168,7 @@ pub fn ordinal_class_composition(
         .collect::<Result<Vec<_>, _>>()?;
     let lower = median_level(&counts, (rows - 1) / 2)?;
     let upper = median_level(&counts, rows / 2)?;
-    let entropy_nats = proportions
-        .iter()
-        .filter(|proportion| **proportion > 0.0)
-        .map(|proportion| -*proportion * proportion.ln())
-        .sum::<f64>();
+    let entropy_nats = entropy_nats(&proportions);
     let normalized_entropy = entropy_nats / (levels.len() as f64).ln();
     let configuration_digest = configuration_digest(input, mark_id, config)?;
     Ok(OrdinalClassCompositionResult {

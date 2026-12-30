@@ -1,10 +1,11 @@
 use std::time::{Duration, Instant};
 
 use crate::{
-    config::{AnalysisConfig, ThreadSetting},
+    config::AnalysisConfig,
     data::Pattern,
     diagnostics::beta_posterior::beta_posterior_group_summary,
     errors::{MarklabError, Result},
+    geom::length_scales::maximum_interpretable_scale_for_points_um,
     memory_budget::{estimate_peak_memory, MemoryEstimate, MemoryInputs},
     output::{
         AnalysisStatus, Interpretation, InterpretationClass, MarkedPatternResult, StatusFlag,
@@ -18,7 +19,6 @@ use crate::{
 
 mod assembly;
 mod components;
-mod context;
 mod diagnostics;
 mod interpretation;
 mod mark_pair_stage;
@@ -27,55 +27,13 @@ mod qc_pipeline;
 mod spatial_stage;
 mod spectrum_stage;
 
-#[cfg(test)]
-mod context_tests {
-    use super::context::MarkedAnalysisContext;
-    use crate::{data::PatternMeta, Pattern};
-
-    #[test]
-    fn marked_analysis_context_caches_counts_prevalence_and_geometry() {
-        let mut pattern = Pattern::from_arrays(
-            vec![0.0, 1.0, 2.0, 3.0],
-            vec![0.0, 0.0, 0.0, 0.0],
-            vec![1, 0, 1, 0],
-            PatternMeta {
-                case_id: "context".into(),
-                timepoint: "post".into(),
-                protein: "MSH6".into(),
-                slide_id: None,
-                section_id: None,
-                stain_batch: None,
-                block_id: None,
-                region_id: None,
-            },
-        )
-        .expect("pattern");
-        pattern.window.area_um2 = 40.0;
-        pattern.window.analysis_effective_length_um = 4.0;
-        pattern.window.d_nn_mean_um = 1.0;
-
-        let context = MarkedAnalysisContext::new(&pattern);
-
-        assert_eq!(context.n_cells(), 4);
-        assert_eq!(context.n_marked(), 2);
-        assert_eq!(context.n_unmarked(), 2);
-        assert_eq!(context.prevalence(), 0.5);
-        assert_eq!(context.geometry().area_um2, 40.0);
-        assert_eq!(context.geometry().analysis_effective_length_um, 4.0);
-        assert_eq!(context.geometry().mean_nearest_neighbor_um, 1.0);
-        assert!(std::ptr::eq(context.pattern(), &pattern));
-    }
-}
-
 use components::component_analysis_plan;
-use context::MarkedAnalysisContext;
 use interpretation::interpretation_for;
 use qc_pipeline::validate_pattern;
 use spatial_stage::estimated_raster_pixels;
 
 pub struct AnalysisEngine {
     config: AnalysisConfig,
-    threads: usize,
     #[cfg(feature = "parallel")]
     pool: rayon::ThreadPool,
 }
@@ -106,35 +64,17 @@ impl AnalysisEngine {
             ));
         }
 
-        let threads = if config.performance.strict_repro {
-            1
-        } else {
-            match config.performance.threads {
-                ThreadSetting::Auto => std::thread::available_parallelism()
-                    .map(|count| count.get())
-                    .unwrap_or(1),
-                ThreadSetting::Count(count) => count.max(1),
-            }
-        };
-
         #[cfg(feature = "parallel")]
-        {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .thread_name(|i| format!("marklab-{i}"))
-                .build()
-                .map_err(|err| crate::errors::MarklabError::Compute(err.to_string()))?;
-            Ok(Self {
-                config,
-                threads,
-                pool,
-            })
-        }
-
-        #[cfg(not(feature = "parallel"))]
-        {
-            Ok(Self { config, threads })
-        }
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(config.performance.thread_count())
+            .thread_name(|i| format!("marklab-{i}"))
+            .build()
+            .map_err(|err| MarklabError::Compute(err.to_string()))?;
+        Ok(Self {
+            config,
+            #[cfg(feature = "parallel")]
+            pool,
+        })
     }
 
     pub fn analyze_pattern(&self, pattern: &Pattern) -> Result<MarkedPatternResult> {
@@ -143,15 +83,13 @@ impl AnalysisEngine {
 
     pub fn analyze_pattern_run(&self, pattern: &Pattern) -> Result<MarkedAnalysisRun> {
         #[cfg(feature = "parallel")]
-        let result = self.pool.install(|| self.analyze_pattern_inner(pattern))?;
+        // WHY: asking the running pool, not the configuration, exposes a run in another pool.
+        return self
+            .pool
+            .install(|| self.analyze_pattern_inner(pattern, rayon::current_num_threads()));
 
         #[cfg(not(feature = "parallel"))]
-        let result = self.analyze_pattern_inner(pattern)?;
-
-        Ok(MarkedAnalysisRun {
-            result,
-            actual_thread_count: self.threads,
-        })
+        self.analyze_pattern_inner(pattern, self.config.performance.thread_count())
     }
 
     pub fn analyze_declared_scalar_pattern(
@@ -173,9 +111,12 @@ impl AnalysisEngine {
         })
     }
 
-    fn analyze_pattern_inner(&self, pattern: &Pattern) -> Result<MarkedPatternResult> {
-        let analysis_context = MarkedAnalysisContext::new(pattern);
-        let memory_estimate = estimate_analysis_memory(pattern, &self.config, self.threads);
+    fn analyze_pattern_inner(
+        &self,
+        pattern: &Pattern,
+        threads: usize,
+    ) -> Result<MarkedAnalysisRun> {
+        let memory_estimate = estimate_analysis_memory(pattern, &self.config, threads);
         memory_estimate.enforce_budget_mib(self.config.performance.memory_budget_mib)?;
         let configured_memory_bytes = self
             .config
@@ -190,8 +131,8 @@ impl AnalysisEngine {
         let component_plan = component_analysis_plan(&self.config, pattern);
         let includes_pooled = component_plan.includes_pooled();
         let (mut status_flags, configured_strata) =
-            timed_stage(&mut timings, "validate", self.threads, || -> Result<_> {
-                let validated = validate_pattern(&self.config, &analysis_context)?;
+            timed_stage(&mut timings, "validate", threads, || -> Result<_> {
+                let validated = validate_pattern(&self.config, pattern)?;
                 spatial_stage::admit_geometry(
                     &self.config,
                     pattern,
@@ -207,14 +148,14 @@ impl AnalysisEngine {
             unavailable_reason: spectrum_unavailable_reason,
         } = spectrum_stage::run(
             &self.config,
-            &analysis_context,
+            pattern,
             includes_pooled,
             configured_strata.as_deref(),
             &mut timings,
-            self.threads,
+            threads,
         )?;
 
-        timed_stage(&mut timings, "inference", self.threads, || {
+        timed_stage(&mut timings, "inference", threads, || {
             spectrum_stage::apply_null_sensitivity_status(
                 spectrum_null_sensitivity,
                 &mut status_flags,
@@ -228,14 +169,14 @@ impl AnalysisEngine {
 
         let spatial = spatial_stage::run(
             &self.config,
-            &analysis_context,
+            pattern,
             includes_pooled,
             configured_strata.as_deref(),
             low_k_excess,
             spatial_stage::ExecutionContext {
                 geometry_budget_bytes,
                 timings: &mut timings,
-                threads: self.threads,
+                threads,
             },
         )?;
         if spatial
@@ -269,7 +210,7 @@ impl AnalysisEngine {
             interpretation.text.push_str(" Fourier comparison unavailable because the pooled point spectrum is unavailable; no agreement conclusion is available.");
         }
 
-        let diagnostics = diagnostics::run(&self.config, pattern, &mut timings, self.threads)?;
+        let diagnostics = diagnostics::run(&self.config, pattern, &mut timings, threads)?;
         let estimated_peak_memory_mib = memory_estimate
             .total_bytes
             .saturating_add(spatial.estimated_geometry_storage_bytes)
@@ -277,15 +218,15 @@ impl AnalysisEngine {
             / (1024.0 * 1024.0);
         annotate_timings(
             &mut timings,
-            &analysis_context,
+            pattern,
             n_k_modes,
             n_permutations,
             estimated_peak_memory_mib,
         );
 
-        assembly::assemble(
+        let result = assembly::assemble(
             &self.config,
-            &analysis_context,
+            pattern,
             assembly::Inputs {
                 configured_strata,
                 status,
@@ -305,7 +246,11 @@ impl AnalysisEngine {
                 interpretation,
                 component_plan,
             },
-        )
+        )?;
+        Ok(MarkedAnalysisRun {
+            result,
+            actual_thread_count: threads,
+        })
     }
 }
 
@@ -343,14 +288,15 @@ fn push_timing(
 
 fn annotate_timings(
     timings: &mut [TimingStage],
-    context: &MarkedAnalysisContext<'_>,
+    pattern: &Pattern,
     n_k_modes: usize,
     n_permutations: usize,
     estimated_peak_memory_mib: f64,
 ) {
+    let n_marked = pattern.n_marked();
     for timing in timings {
-        timing.n_cells = context.n_cells();
-        timing.n_marked = context.n_marked();
+        timing.n_cells = pattern.len();
+        timing.n_marked = n_marked;
         timing.n_k_modes = n_k_modes;
         timing.n_permutations = n_permutations;
         timing.estimated_peak_memory_mib = estimated_peak_memory_mib;
@@ -388,6 +334,17 @@ fn optional_point_bytes(pattern: &Pattern) -> usize {
         + pattern.categorical_strata.len() * 4
         + usize::from(pattern.local_dab_od.is_some()) * 4
         + usize::from(pattern.local_hematoxylin_od.is_some()) * 4
+}
+
+/// Zero when no scale is interpretable.
+fn max_scale_um(config: &AnalysisConfig, pattern: &Pattern) -> f64 {
+    maximum_interpretable_scale_for_points_um(
+        pattern.window.analysis_effective_length_um,
+        &pattern.x_um,
+        &pattern.y_um,
+        config.validation.largest_interpretable_scale_fraction,
+    )
+    .unwrap_or(0.0)
 }
 
 fn finite_option(value: f64) -> Option<f64> {

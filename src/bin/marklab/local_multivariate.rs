@@ -8,10 +8,9 @@ use marklab::{
     ObservationWindow2D, ObservationWindowLimits,
 };
 
-use super::exclusive_json_output::{publish_pretty_json, ExclusiveJsonOutputError};
+use super::exclusive_json_output;
 use crate::cli_error::{memory_budget, CliError};
-
-const MAXIMUM_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+use crate::input_file::read_bounded;
 
 #[derive(Clone)]
 pub(crate) struct PreparedLocalMultivariateMoran {
@@ -25,37 +24,37 @@ pub(crate) struct PreparedLocalMultivariateMoran {
 pub(crate) struct Arguments {
     /// CSV: point_id, permutation_stratum, x_um, y_um, marks; or cell_id, x_um, y_um, cellvit_pc_*.
     #[arg(long)]
-    input: PathBuf,
+    pub(crate) input: PathBuf,
     /// Observation-window GeoJSON.
     #[arg(long)]
-    window: PathBuf,
+    pub(crate) window: PathBuf,
     /// Spatial radius in micrometers.
     #[arg(long)]
-    radius_um: f64,
+    pub(crate) radius_um: f64,
     /// Number of within-stratum permutations of complete mark vectors.
     #[arg(long)]
-    permutations: usize,
+    pub(crate) permutations: usize,
     /// Random seed for reproducible simulation or inference.
     #[arg(long)]
-    seed: u64,
+    pub(crate) seed: u64,
     /// Upper bound on points.
     #[arg(long)]
-    maximum_points: usize,
+    pub(crate) maximum_points: usize,
     /// Upper bound on dimension.
     #[arg(long)]
-    maximum_dimension: usize,
+    pub(crate) maximum_dimension: usize,
     /// Upper bound on directed edges.
     #[arg(long)]
-    maximum_directed_edges: usize,
+    pub(crate) maximum_directed_edges: usize,
     /// Upper bound on permutation edge evaluations.
     #[arg(long)]
-    maximum_permutation_edge_evaluations: usize,
+    pub(crate) maximum_permutation_edge_evaluations: usize,
     /// Maximum working memory in mebibytes.
     #[arg(long)]
-    memory_budget_mib: usize,
+    pub(crate) memory_budget_mib: usize,
     /// Destination for the analysis output.
     #[arg(long)]
-    out: PathBuf,
+    pub(crate) out: PathBuf,
 }
 
 pub(crate) fn run_direct(args: Arguments) -> Result<(), CliError> {
@@ -87,24 +86,7 @@ pub(crate) fn run_direct(args: Arguments) -> Result<(), CliError> {
             memory_budget_bytes,
         },
     )?;
-    let result = canonical_result_codec(result)?;
-    publish_pretty_json(&out, &result, "local multivariate Moran").map_err(map_output_error)
-}
-
-pub(crate) fn canonical_result_codec(
-    mut result: LocalMultivariateMoranResult,
-) -> Result<LocalMultivariateMoranResult, CliError> {
-    for _ in 0..4 {
-        let bytes = serde_json::to_vec(&result)?;
-        let next = serde_json::from_slice(&bytes).map_err(CliError::Json)?;
-        if serde_json::to_vec(&next)? == bytes {
-            return Ok(next);
-        }
-        result = next;
-    }
-    Err(CliError::Input(
-        "local multivariate result did not reach a stable JSON representation".into(),
-    ))
+    exclusive_json_output::publish_json(&out, &result, "local multivariate Moran")
 }
 
 pub(crate) fn prepare(
@@ -117,8 +99,16 @@ pub(crate) fn prepare(
             "--memory-budget-mib must be positive".into(),
         ));
     }
-    let input_bytes = read_bounded(input, memory_budget_bytes, "point")?;
-    let window_bytes = read_bounded(window, memory_budget_bytes, "window")?;
+    let input_bytes = read_bounded(
+        input,
+        memory_budget_bytes,
+        "local multivariate point source",
+    )?;
+    let window_bytes = read_bounded(
+        window,
+        memory_budget_bytes,
+        "local multivariate window source",
+    )?;
     if input_bytes.len().saturating_add(window_bytes.len()) > memory_budget_bytes {
         return Err(CliError::Input(
             "local multivariate sources exceed the retained-memory budget".into(),
@@ -279,27 +269,4 @@ fn parse_points(
         });
     }
     Ok((points, feature_names, source_schema))
-}
-
-fn read_bounded(path: &Path, memory_budget_bytes: usize, label: &str) -> Result<Vec<u8>, CliError> {
-    let maximum = (MAXIMUM_INPUT_BYTES as usize).min(memory_budget_bytes);
-    crate::input_file::read_regular_file(
-        path,
-        maximum as u64,
-        &format!(
-            "local multivariate {label} source must be a regular file within {maximum} bytes: {}",
-            path.display()
-        ),
-    )
-}
-
-fn map_output_error(error: ExclusiveJsonOutputError) -> CliError {
-    match error {
-        ExclusiveJsonOutputError::OutputExists => CliError::Input("output already exists".into()),
-        ExclusiveJsonOutputError::OutputMustNameFile => {
-            CliError::Input("output must name a file".into())
-        }
-        ExclusiveJsonOutputError::Io { path, source } => CliError::Io { path, source },
-        ExclusiveJsonOutputError::Json(error) => CliError::Json(error),
-    }
 }

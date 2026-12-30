@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use arrow::datatypes::Schema;
 
+pub(super) use super::super::super::profile::arrow_failure;
 use super::super::super::{
     columns::{
         schema_fields, validate_embedding_field, validate_schema_features, validate_schema_metadata,
@@ -12,7 +13,7 @@ use super::super::super::{
 use crate::{
     columnar::{
         multiscale::{matrix_metadata, MatrixPhysicalProfile, MultiscaleMatrixTable},
-        ArrowIpcFailure, ColumnarError,
+        ColumnarError,
     },
     EmbeddingEntityKind,
 };
@@ -20,10 +21,6 @@ use crate::{
 pub(super) const COLUMN_COUNT: usize = 3;
 pub(super) const NODE_COUNT: usize = 4;
 pub(super) const BUFFER_COUNT: usize = 9;
-
-pub(super) fn arrow_failure(reason: ArrowIpcFailure) -> ColumnarError {
-    ColumnarError::Arrow { reason }
-}
 
 pub(super) fn schema(table: &dyn MultiscaleMatrixTable) -> Result<Schema, ColumnarError> {
     let fields = crate::columnar::multiscale::matrix_schema_fields(

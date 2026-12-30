@@ -10,6 +10,8 @@ use crate::spatial::{
     TranslationSpatialLimits,
 };
 
+use super::g_types::validate_pair_bandwidth;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InhomogeneousCategoricalCrossEdgeCorrection {
     StandardBorder,
@@ -33,19 +35,11 @@ impl InhomogeneousCategoricalCrossPairCorrelationConfig {
         source_level: impl Into<String>,
         target_level: impl Into<String>,
     ) -> Result<Self, InhomogeneousCategoricalCrossPairCorrelationError> {
-        if !pair_bandwidth_um.is_finite()
-            || pair_bandwidth_um <= 0.0
-            || intensity.radii_um().iter().any(|radius| {
-                *radius <= pair_bandwidth_um || !(*radius + pair_bandwidth_um).is_finite()
-            })
-        {
-            return Err(
-                InhomogeneousCategoricalCrossPairCorrelationError::InvalidConfig(
-                    "pair bandwidth must be finite, positive, below every radius, and have finite support"
-                        .into(),
-                ),
-            );
-        }
+        validate_pair_bandwidth(
+            intensity.radii_um(),
+            pair_bandwidth_um,
+            InhomogeneousCategoricalCrossPairCorrelationError::InvalidConfig,
+        )?;
         let source_level = source_level.into();
         let target_level = target_level.into();
         for (field, level) in [

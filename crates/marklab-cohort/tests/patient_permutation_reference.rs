@@ -7,7 +7,7 @@ use marklab_cohort::{
 
 mod support;
 
-use support::{welch, Shuffles, Tails};
+use support::{exact_welch, one_block, welch, Shuffles, Tails};
 
 const NAMESPACE: u64 = 0x7061_7469_656e_745f;
 
@@ -52,6 +52,50 @@ fn blocked_and_unblocked_results_match_a_slow_reference() {
         blocked_result.p_value,
         slow_reference_p_value(&blocked, &spec)
     );
+}
+
+#[test]
+fn relabelings_that_tie_in_exact_arithmetic_count_in_both_tails() {
+    // Evenly spaced values are symmetric, so reflected splits tie. Tenths are not exact in binary.
+    let tenths = [7, 3, 8, 5, 1, 4, 2, 6];
+    let records = tenths
+        .iter()
+        .enumerate()
+        .map(|(index, value)| {
+            let group = if index < 4 { "A" } else { "B" };
+            endpoint(&format!("p-{index}"), group, *value as f64 / 10.0, None)
+        })
+        .collect::<Vec<_>>();
+    let observed_labels = (0..8).map(|index| index < 4).collect::<Vec<_>>();
+    for alternative in [
+        PermutationAlternative::Less,
+        PermutationAlternative::Greater,
+        PermutationAlternative::TwoSided,
+    ] {
+        let spec = PatientPermutationSpec {
+            group_a: "A".into(),
+            group_b: "B".into(),
+            permutations: 999,
+            seed: 5,
+            alternative,
+        };
+        let shuffles = Shuffles {
+            namespace: NAMESPACE,
+            seed: spec.seed,
+            permutations: spec.permutations,
+            blocks: &one_block(8),
+        };
+        let null = shuffles
+            .labels(&observed_labels)
+            .map(|labels| exact_welch(&tenths, &labels));
+        assert_eq!(
+            patient_level_permutation_test(&records, &spec)
+                .expect("patient result")
+                .p_value,
+            Tails::count_exact(exact_welch(&tenths, &observed_labels), null).p_value(alternative),
+            "{alternative:?}"
+        );
+    }
 }
 
 #[test]

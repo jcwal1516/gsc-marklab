@@ -8,6 +8,7 @@ use marklab_bayes::sha256_hex;
 use marklab_bayes::BackendContract;
 use marklab_bayes::FitState;
 
+use super::arbitrary_window_ipp::KernelCubeWorkArgs;
 use super::call_worker;
 use super::publish_json;
 use super::replicated_arbitrary_window_lgcp_fit::ReplicatedWindowPriorArgs;
@@ -19,7 +20,7 @@ use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel as inferre
 use super::replicated_arbitrary_window_multitype_lgcp_inferred_kernel::Args as SourceArgs;
 use super::worker_identity;
 use super::CliError;
-use super::PosteriorSamplingArgs;
+use super::NutsArgs;
 use marklab_bayes::backend_versions::JAX_VERSION;
 use marklab_bayes::backend_versions::NUMPYRO_VERSION;
 use marklab_core::backend::ClaimStatus;
@@ -51,12 +52,11 @@ pub(crate) struct Args {
     #[arg(long)]
     pub(crate) jitter: f64,
     #[command(flatten)]
-    pub(crate) nuts: PosteriorSamplingArgs,
+    pub(crate) nuts: NutsArgs,
     #[command(flatten)]
     pub(crate) limits: MultitypeLgcpLimitArgs,
-    /// Upper bound on kernel cube work.
-    #[arg(long)]
-    pub(crate) maximum_kernel_cube_work: u64,
+    #[command(flatten)]
+    pub(crate) kernel_work: KernelCubeWorkArgs,
     /// Upper bound on coregionalization work.
     #[arg(long)]
     pub(crate) maximum_coregionalization_work: u64,
@@ -118,7 +118,7 @@ pub(crate) fn prepare(args: Args) -> Result<Prepared, CliError> {
         },
         nuts: args.nuts,
         limits: args.limits,
-        maximum_kernel_cube_work: args.maximum_kernel_cube_work,
+        kernel_work: args.kernel_work,
         maximum_tree_depth: args.maximum_tree_depth,
         timeout_seconds: args.timeout_seconds,
         out: PathBuf::new(),

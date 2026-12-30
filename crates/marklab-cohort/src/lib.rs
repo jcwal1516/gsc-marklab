@@ -37,7 +37,7 @@ use inference_design::{
     compile_patient_labels, is_group_a, validate_permutation_count, validate_permutation_work,
     validate_two_group_labels,
 };
-use numeric::welch_contrast;
+use numeric::{largest_magnitude, welch_contrast};
 
 pub use inference_design::{
     BlockedResult, InferenceAlternative, InferenceAnalysisLevel, InferenceDesign,
@@ -231,8 +231,12 @@ pub fn patient_level_permutation_test(
         spec.alternative,
     )?;
     let observed = welch_contrast(&endpoints, &labels)?;
-    let p_value = design.label_p_value(&labels, observed.studentized, |labels| {
-        Ok(welch_contrast(&endpoints, labels)?.studentized)
+    let magnitude = largest_magnitude(endpoints.iter().copied());
+    let studentized = observed.studentized(magnitude);
+    let p_value = design.label_p_value(&labels, studentized.bounds, |labels| {
+        Ok(welch_contrast(&endpoints, labels)?
+            .studentized(magnitude)
+            .bounds)
     })?;
 
     Ok(PatientPermutationResult {
@@ -250,7 +254,7 @@ pub fn patient_level_permutation_test(
             mean: observed.group_b_mean,
         },
         effect_group_a_minus_group_b: observed.effect,
-        studentized_statistic: observed.studentized,
+        studentized_statistic: studentized.value,
         p_value,
         permutations_requested: design.permutations(),
         seed: design.seed(),

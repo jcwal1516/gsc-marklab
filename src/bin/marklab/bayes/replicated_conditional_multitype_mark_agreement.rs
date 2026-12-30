@@ -7,7 +7,7 @@ use super::numpyro_replay::{self, check_tree_depths, MarkThresholdArgs};
 use super::replicated_conditional_multitype_mark::{
     self, Args as FitArgs, MarkHierarchyPriorArgs, Output as FitOutput,
 };
-use super::{publish_json, CliError, PosteriorSamplingArgs};
+use super::{publish_json, CliError, NutsArgs};
 use crate::input_file::read_regular_file;
 
 const MAXIMUM_RESULT_BYTES: u64 = 8 * 1_048_576;
@@ -28,7 +28,7 @@ pub(crate) struct Args {
     #[command(flatten)]
     hierarchy: MarkHierarchyPriorArgs,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    nuts: NutsArgs,
     /// Upper bound on patients.
     #[arg(long)]
     maximum_patients: usize,

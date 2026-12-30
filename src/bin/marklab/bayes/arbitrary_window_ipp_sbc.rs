@@ -8,7 +8,7 @@ use super::arbitrary_window_ipp::{
 };
 use super::arbitrary_window_ipp_fit::{self, Parameters};
 use super::cross_backend::{self, ValidatedWorkerRequest};
-use super::{CliError, PosteriorSamplingArgs};
+use super::{CliError, NutsArgs};
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct SbcArguments {
@@ -17,7 +17,7 @@ pub(crate) struct SbcArguments {
     #[command(flatten)]
     priors: ArbitraryWindowPriorArgs,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    nuts: NutsArgs,
     /// Simulated datasets for posterior calibration (20–100).
     #[arg(long)]
     replicates: u32,

@@ -329,12 +329,17 @@ pub fn type_posteriors_valid(rows: &[TypePosterior], types: &[String]) -> bool {
         })
 }
 
-pub fn pair_differences_valid(rows: &[PairDifference], types: &[String]) -> bool {
-    let expected = (0..types.len())
+/// Every unordered pair of types in the order of `types`, which starts with the reference type.
+pub(super) fn type_pairs(types: &[String]) -> Vec<(&str, &str)> {
+    (0..types.len())
         .flat_map(|left| {
             (left + 1..types.len()).map(move |right| (types[left].as_str(), types[right].as_str()))
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+pub fn pair_differences_valid(rows: &[PairDifference], types: &[String]) -> bool {
+    let expected = type_pairs(types);
     rows.len() == expected.len()
         && rows.iter().zip(expected).all(|(row, (left, right))| {
             row.type_a == left && row.type_b == right && summary_valid(&row.difference)

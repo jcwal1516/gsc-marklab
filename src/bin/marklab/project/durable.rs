@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     ffi::OsStr,
-    fs::{self, File},
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -16,10 +16,8 @@ use marklab_workflow::{
 };
 use serde::{de::DeserializeOwned, Serialize};
 
-use super::{
-    bayes, CliError, SpecProjectArgs, MAXIMUM_INPUT_BYTES, MAXIMUM_PYTHON_RESULT_BYTES,
-    MAXIMUM_RESULT_BYTES,
-};
+use super::{bayes, CliError, SpecProjectArgs, MAXIMUM_INPUT_BYTES, MAXIMUM_RESULT_BYTES};
+use crate::{bounded_file, input_file::input_error};
 
 const MAXIMUM_PYTHON_SUPPORT_ENTRIES: usize = 1024;
 const MAXIMUM_PYTHON_SUPPORT_FILES: usize = 256;
@@ -278,26 +276,22 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub(super) fn open(
-        project_path: &Path,
-        inputs: &[ArtifactRef],
-        maximum_result_bytes: usize,
-    ) -> Result<Self, CliError> {
+    pub(super) fn open(project_path: &Path, inputs: &[ArtifactRef]) -> Result<Self, CliError> {
         let runtime = native_runtime_provenance()?;
         let limits =
-            DurableProjectLimits::for_object_bytes(maximum_result_bytes).map_err(invalid)?;
+            DurableProjectLimits::for_object_bytes(MAXIMUM_RESULT_BYTES).map_err(invalid)?;
         let durable = DurableProject::open_or_create(project_path, limits)
             .map_err(|error| CliError::Backend(error.to_string()))?;
         marklab::cli::report_recovery(&durable);
         let mut project =
-            MarklabProject::with_inline_artifact_limit(maximum_result_bytes).map_err(invalid)?;
+            MarklabProject::with_inline_artifact_limit(MAXIMUM_RESULT_BYTES).map_err(invalid)?;
         for artifact in inputs {
             project
                 .register_reference(artifact.clone())
                 .map_err(invalid)?;
         }
         let scheduler = LocalScheduler::new(SchedulerLimits {
-            max_inline_output_bytes: maximum_result_bytes,
+            max_inline_output_bytes: MAXIMUM_RESULT_BYTES,
         })
         .map_err(invalid)?;
         Ok(Self {
@@ -332,14 +326,9 @@ pub(super) fn execute_node<N: WorkflowNode>(
     project_path: &Path,
     node: &N,
     result_schema: (&str, u32),
-    maximum_result_bytes: usize,
 ) -> Result<NodeRun<N::Output>, CliError> {
     let graph = WorkflowGraph::new([node.spec().clone()]).map_err(invalid)?;
-    Session::open(project_path, node.input_artifacts(), maximum_result_bytes)?.run(
-        &graph,
-        node,
-        result_schema,
-    )
+    Session::open(project_path, node.input_artifacts())?.run(&graph, node, result_schema)
 }
 
 pub(super) fn execute_python_node<N: WorkflowNode>(
@@ -348,12 +337,7 @@ pub(super) fn execute_python_node<N: WorkflowNode>(
     result_schema: (&str, u32),
 ) -> Result<NodeRun<N::Output>, CliError> {
     let node = PythonSupportNode::new(node)?;
-    execute_node(
-        project_path,
-        &node,
-        result_schema,
-        MAXIMUM_PYTHON_RESULT_BYTES,
-    )
+    execute_node(project_path, &node, result_schema)
 }
 
 pub(super) fn run_node<N: WorkflowNode<Output: Serialize>>(
@@ -363,7 +347,7 @@ pub(super) fn run_node<N: WorkflowNode<Output: Serialize>>(
     result_schema: (&str, u32),
     output_path: &Path,
 ) -> Result<(), CliError> {
-    let run = execute_node(project_path, node, result_schema, MAXIMUM_RESULT_BYTES)?;
+    let run = execute_node(project_path, node, result_schema)?;
     publish(command, output_path, &run.output, run.cache_status)
 }
 
@@ -663,12 +647,15 @@ pub(super) fn cache_status_name(status: CacheStatus) -> &'static str {
 }
 
 pub(super) fn source_artifact(path: &Path, kind: &str) -> Result<ArtifactRef, CliError> {
-    let mut file = File::open(path).map_err(|source| CliError::Io {
-        path: path.to_owned(),
-        source,
+    let mut file = bounded_file::open_stream(path, MAXIMUM_INPUT_BYTES).map_err(|error| {
+        let message = format!(
+            "input must be a regular file within {MAXIMUM_INPUT_BYTES} bytes: {}",
+            path.display()
+        );
+        input_error(path, &message, error)
     })?;
     let mut digest = ContentDigest::builder();
-    let copied = crate::bounded_file::copy(
+    bounded_file::copy(
         &mut file,
         &mut digest,
         MAXIMUM_INPUT_BYTES,
@@ -679,9 +666,6 @@ pub(super) fn source_artifact(path: &Path, kind: &str) -> Result<ArtifactRef, Cl
         source,
     })?;
     let (digest, byte_len) = digest.finish();
-    if copied != byte_len {
-        return Err(CliError::Input("source hashing byte count mismatch".into()));
-    }
     ArtifactRef::new(kind, digest, byte_len).map_err(|error| CliError::Input(error.to_string()))
 }
 
@@ -700,8 +684,8 @@ pub(in super::super) fn native_runtime_provenance() -> Result<NativeRuntimeProve
 #[cfg(test)]
 mod tests {
     use super::{
-        execute_node, python_support_artifact, python_support_artifact_with_limit, Codec,
-        NodeContract, Source, SourceNode,
+        execute_node, python_support_artifact, python_support_artifact_with_limit, source_artifact,
+        CliError, Codec, NodeContract, Source, SourceNode,
     };
     use marklab_project::ContentDigest;
     use marklab_workflow::{CacheStatus, NodeError};
@@ -771,7 +755,6 @@ mod tests {
             temporary.path(),
             &legacy,
             ("marklab.test_json_policy_probe", 1),
-            1024,
         )
         .expect("prime legacy result");
         assert_eq!(legacy_run.cache_status, CacheStatus::Miss);
@@ -796,7 +779,6 @@ mod tests {
             temporary.path(),
             &current,
             ("marklab.test_json_policy_probe", 1),
-            1024,
         )
         .expect("execute corrected result");
         assert_eq!(corrected_run.cache_status, CacheStatus::Miss);
@@ -806,12 +788,28 @@ mod tests {
             temporary.path(),
             &current,
             ("marklab.test_json_policy_probe", 1),
-            1024,
         )
         .expect("replay corrected result");
         assert_eq!(replay.cache_status, CacheStatus::Hit);
         assert_eq!(replay.output.to_bits(), corrected.to_bits());
         assert_eq!(executions.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn sources_must_be_regular_files_within_the_stated_limit() {
+        let temporary = tempfile::tempdir().expect("temporary sources");
+        let oversized = temporary.path().join("oversized.csv");
+        fs::File::create(&oversized)
+            .and_then(|file| file.set_len(16 * 1024 * 1024 + 1))
+            .expect("oversized source");
+        for path in [temporary.path(), oversized.as_path()] {
+            let error = source_artifact(path, "text/csv").expect_err("rejected source");
+            assert!(
+                matches!(&error, CliError::Input(message)
+                    if message.contains("regular file within 16777216 bytes")),
+                "{error}"
+            );
+        }
     }
 
     #[test]

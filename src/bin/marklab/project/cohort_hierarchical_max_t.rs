@@ -12,7 +12,7 @@ use marklab_workflow::NodeError;
 use super::cli_schema::{CohortHierarchicalMaxTLimits, CohortHierarchicalMaxTProjectArgs};
 use super::{
     durable::{self, Codec, NodeContract, Source, SourceNode},
-    result_check::invalid,
+    result_check::{invalid, is_permutation_p_value},
     CliError, MAXIMUM_RESULT_BYTES,
 };
 use crate::cli_error::{memory_budget, require_identifier};
@@ -429,7 +429,6 @@ impl Analysis {
         {
             return Err(invalid("decoded hierarchical Max-T identity differs"));
         }
-        let minimum_p = 1.0 / (self.spec.permutations + 1) as f64;
         let mut should_open = true;
         for (order, (family, expected)) in output.families.iter().zip(&self.families).enumerate() {
             if family.order != order
@@ -442,12 +441,13 @@ impl Analysis {
                 return Err(invalid("decoded hierarchical Max-T family differs"));
             }
             for (endpoint, expected_name) in family.endpoints.iter().zip(&expected.endpoints) {
-                let lattice = endpoint.local_adjusted_p_value * (self.spec.permutations + 1) as f64;
                 if &endpoint.endpoint != expected_name
                     || !endpoint.effect_group_a_minus_group_b.is_finite()
                     || !endpoint.studentized_statistic.is_finite()
-                    || !(minimum_p..=1.0).contains(&endpoint.local_adjusted_p_value)
-                    || (lattice - lattice.round()).abs() > 1e-9
+                    || !is_permutation_p_value(
+                        endpoint.local_adjusted_p_value,
+                        self.spec.permutations,
+                    )
                     || endpoint.rejected
                         != (family.opened && endpoint.local_adjusted_p_value <= self.spec.alpha)
                 {

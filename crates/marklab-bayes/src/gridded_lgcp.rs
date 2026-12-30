@@ -3,8 +3,9 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::{
-    inhomogeneous_poisson::validate_and_canonicalize, InhomogeneousPoissonEvent,
-    InhomogeneousPoissonSpec, MidpointQuadratureValue, RectangularWindow,
+    inhomogeneous_poisson::{cell_index, validate_and_canonicalize},
+    InhomogeneousPoissonEvent, InhomogeneousPoissonSpec, MidpointQuadratureValue,
+    RectangularWindow,
 };
 use marklab_core::backend::ModelMaturity;
 
@@ -136,9 +137,8 @@ pub fn build_gridded_lgcp(spec: GriddedLgcpSpec) -> Result<GriddedLgcpModel, Gri
     let cell_area = cell_width * cell_height;
     let mut counts = vec![0_u64; dimension];
     for event in &validated.events {
-        let ix = ((event.x_um - validated.window.xmin_um) / cell_width).floor() as usize;
-        let iy = ((event.y_um - validated.window.ymin_um) / cell_height).floor() as usize;
-        counts[iy * validated.grid_x as usize + ix] += 1;
+        let grid = [validated.grid_x, validated.grid_y];
+        counts[cell_index(&validated.window, grid, [event.x_um, event.y_um])] += 1;
     }
     let cells = validated
         .quadrature
@@ -217,61 +217,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn two_by_two_grid_has_exact_counts_and_kernel_diagonal() {
+    fn events_just_below_the_window_maximum_stay_in_the_last_cell() {
+        // `x / (1000 / 3)` rounds to exactly 3 for the largest x below 1000.
+        let largest = 1_000.0_f64.next_down();
+        let event = |event_id: &str, y_um| InhomogeneousPoissonEvent {
+            event_id: event_id.into(),
+            x_um: largest,
+            y_um,
+            covariate: 0.0,
+            offset: 0.0,
+        };
         let model = build_gridded_lgcp(GriddedLgcpSpec {
             window: RectangularWindow {
                 xmin_um: 0.0,
                 ymin_um: 0.0,
-                xmax_um: 2.0,
-                ymax_um: 2.0,
+                xmax_um: 1_000.0,
+                ymax_um: 1_000.0,
             },
-            grid_x: 2,
-            grid_y: 2,
-            events: vec![
-                InhomogeneousPoissonEvent {
-                    event_id: "a".into(),
-                    x_um: 0.25,
-                    y_um: 0.25,
-                    covariate: -1.0,
-                    offset: 0.0,
-                },
-                InhomogeneousPoissonEvent {
-                    event_id: "b".into(),
-                    x_um: 1.75,
-                    y_um: 1.75,
-                    covariate: 1.0,
-                    offset: 0.0,
-                },
-            ],
-            grid: (0..2)
+            grid_x: 3,
+            grid_y: 3,
+            events: vec![event("first-row", 0.0), event("last-row", largest)],
+            grid: (0..3)
                 .flat_map(|iy| {
-                    (0..2).map(move |ix| MidpointQuadratureValue {
+                    (0..3).map(move |ix| MidpointQuadratureValue {
                         ix,
                         iy,
-                        covariate: f64::from(iy * 2 + ix) - 1.5,
+                        covariate: f64::from(ix),
                         offset: 0.0,
                     })
                 })
                 .collect(),
             intercept_prior_mean: 0.0,
-            intercept_prior_sd: 2.0,
+            intercept_prior_sd: 1.0,
             coefficient_prior_mean: 0.0,
-            coefficient_prior_sd: 2.0,
-            field_amplitude: 1.5,
-            field_length_scale_um: 2.0,
+            coefficient_prior_sd: 1.0,
+            field_amplitude: 1.0,
+            field_length_scale_um: 100.0,
             jitter: 1e-6,
         })
         .unwrap();
-        assert_eq!(
-            model
-                .cells
-                .iter()
-                .map(|cell| cell.count)
-                .collect::<Vec<_>>(),
-            [1, 0, 0, 1]
-        );
-        for index in 0..4 {
-            assert!((model.field_covariance[index * 4 + index] - 2.250001).abs() <= 1e-12);
-        }
+        let counts = model.cells.iter().map(|cell| cell.count);
+        assert_eq!(counts.collect::<Vec<_>>(), [0, 0, 1, 0, 0, 0, 0, 0, 1]);
     }
 }

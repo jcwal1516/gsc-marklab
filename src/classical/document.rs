@@ -20,7 +20,6 @@ impl StoredAnalysis for ClassicalSpatialResult {
     const TEXTS: DocumentTexts = DocumentTexts {
         decoded: "classical spatial result",
         encoded: "classical result",
-        normalized: None,
         format_error: "classical result format is not marklab.classical_spatial",
         workflow_error: "classical workflow identity is invalid",
     };

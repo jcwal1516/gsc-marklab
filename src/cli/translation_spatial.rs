@@ -20,7 +20,7 @@ pub struct Request {
 }
 
 pub(super) fn run_project(request: Request) -> Result<()> {
-    let (mut project, pattern, window) = prepare(PrepareRequest {
+    let (mut project, pattern, window, sources) = prepare(PrepareRequest {
         source: &request.source,
         memory_budget_mib: request.csr.simulation.memory_budget_mib,
         store_id: "translation-spatial-store",
@@ -47,7 +47,7 @@ pub(super) fn run_project(request: Request) -> Result<()> {
             out: &request.source.out,
         },
         (&pattern, &window),
-        &request.source,
+        sources,
         &config,
         TranslationSpatialAnalysisNode::new_with_sources,
         |output| SpatialResultDocument::new(output)?.to_json_pretty(),

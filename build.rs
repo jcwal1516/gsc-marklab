@@ -25,10 +25,8 @@ fn main() {
                 println!("cargo:rerun-if-changed={file}");
             }
         }
-        for input in [".git/HEAD", ".git/logs/HEAD", ".git/index"] {
-            if package.join(input).exists() {
-                println!("cargo:rerun-if-changed={input}");
-            }
+        for input in git_state_files(&package) {
+            println!("cargo:rerun-if-changed={}", input.display());
         }
     }
     let sha = in_checkout
@@ -54,6 +52,16 @@ pub(crate) fn git_dirty(repository: &Path) -> Option<bool> {
         .ok()
         .filter(|output| output.status.success())
         .map(|output| !output.stdout.is_empty())
+}
+
+/// In a linked worktree `.git` is a file and these live in the main repository.
+pub(crate) fn git_state_files(repository: &Path) -> Vec<PathBuf> {
+    ["HEAD", "logs/HEAD", "index"]
+        .into_iter()
+        .filter_map(|name| git_output(repository, ["rev-parse", "--git-path", name]))
+        .map(|path| repository.join(path))
+        .filter(|path| path.exists())
+        .collect()
 }
 
 fn repository_root(directory: &Path) -> Option<PathBuf> {

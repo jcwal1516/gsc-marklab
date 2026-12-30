@@ -19,16 +19,18 @@ use marklab_numerics::kernel::matern32;
 use super::arbitrary_window_ipp;
 use super::arbitrary_window_ipp::{
     ArbitraryWindowLimitArgs, ArbitraryWindowMembershipInputArgs, ArbitraryWindowPriorArgs,
+    DrawNodeWorkArgs,
 };
 use super::arbitrary_window_ipp_membership;
 use super::call_worker;
 use super::publish_json;
 use super::worker_identity;
 use super::CliError;
-use super::PosteriorSamplingArgs;
+use super::NutsArgs;
 use marklab_bayes::backend_versions::PYMC_VERSION;
 
 const WORKER: &str = "marklab_pymc_arbitrary_window_lgcp_worker.py";
+pub(super) const MAXIMUM_DRAW_NODE_WORK: u64 = 1_000_000;
 
 #[derive(Clone, Debug, clap::Args)]
 pub(crate) struct LgcpFieldArgs {
@@ -71,12 +73,11 @@ pub(crate) struct Arguments {
     #[command(flatten)]
     pub(crate) field: LgcpFieldArgs,
     #[command(flatten)]
-    pub(crate) nuts: PosteriorSamplingArgs,
+    pub(crate) nuts: NutsArgs,
     #[command(flatten)]
     pub(crate) limits: ArbitraryWindowLimitArgs,
-    /// Upper bound on draw node work.
-    #[arg(long)]
-    pub(crate) maximum_draw_node_work: u64,
+    #[command(flatten)]
+    pub(crate) draw_work: DrawNodeWorkArgs,
     #[command(flatten)]
     pub(crate) prediction: LgcpPredictionArgs,
     /// Maximum worker execution time in seconds.
@@ -102,8 +103,8 @@ pub(super) fn run(arguments: Box<Arguments>) -> Result<(), CliError> {
 
 pub(crate) fn prepare(arguments: Arguments) -> Result<PreparedArbitraryWindowLgcpFit, CliError> {
     if !(4..=36).contains(&arguments.limits.maximum_quadrature_nodes)
-        || arguments.maximum_draw_node_work == 0
-        || arguments.maximum_draw_node_work > 1_000_000
+        || arguments.draw_work.maximum_draw_node_work == 0
+        || arguments.draw_work.maximum_draw_node_work > MAXIMUM_DRAW_NODE_WORK
         || !arguments.prediction.neighbor_radius_um.is_finite()
         || arguments.prediction.neighbor_radius_um <= 0.0
         || arguments.prediction.maximum_neighbor_pairs == 0
@@ -132,10 +133,10 @@ pub(crate) fn prepare(arguments: Arguments) -> Result<PreparedArbitraryWindowLgc
         .checked_mul(u64::from(arguments.nuts.draws))
         .and_then(|draws| draws.checked_mul(nodes as u64))
         .ok_or_else(|| CliError::Input("arbitrary-window LGCP draw work overflows".into()))?;
-    if draw_node_work > arguments.maximum_draw_node_work {
+    if draw_node_work > arguments.draw_work.maximum_draw_node_work {
         return Err(CliError::Input(format!(
             "arbitrary-window LGCP draw-node work exceeds maximum: {draw_node_work} > {}",
-            arguments.maximum_draw_node_work
+            arguments.draw_work.maximum_draw_node_work
         )));
     }
     let (physical_covariance, physical_cholesky) = covariance_and_cholesky(
@@ -208,7 +209,7 @@ pub(crate) fn prepare(arguments: Arguments) -> Result<PreparedArbitraryWindowLgc
         maximum_neighbor_pairs: arguments.prediction.maximum_neighbor_pairs,
         maximum_events: arguments.limits.maximum_events,
         maximum_quadrature_nodes: arguments.limits.maximum_quadrature_nodes,
-        maximum_draw_node_work: arguments.maximum_draw_node_work,
+        maximum_draw_node_work: arguments.draw_work.maximum_draw_node_work,
         dense_factorization_work_units: nodes as u64 * nodes as u64 * nodes as u64,
     };
     let request_bytes = serde_json::to_vec(&request)?;

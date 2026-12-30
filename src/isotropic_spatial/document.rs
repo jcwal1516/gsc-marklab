@@ -21,7 +21,6 @@ impl StoredAnalysis for IsotropicSpatialResult {
     const TEXTS: DocumentTexts = DocumentTexts {
         decoded: "isotropic spatial result",
         encoded: "isotropic result",
-        normalized: Some("isotropic"),
         format_error: "isotropic result format differs",
         workflow_error: "isotropic workflow identity is invalid",
     };

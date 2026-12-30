@@ -580,3 +580,30 @@ pub(crate) fn decode_stock_batches<S: Read + Seek>(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_optional_bitmap_may_be_empty_only_without_nulls() {
+        let invalid = Err(arrow_failure(ArrowIpcFailure::InvalidBuffers));
+        for (bitmap, rows, padding, expected) in [
+            (&[][..], 1, BitmapPadding::Clear, Ok(())),
+            (&[0b01], 2, BitmapPadding::Clear, Ok(())),
+            (&[], 2, BitmapPadding::Clear, invalid),
+            (&[0b11], 2, BitmapPadding::Clear, invalid),
+            (&[], 1, BitmapPadding::SetWithoutNulls, Ok(())),
+            (&[0xff], 1, BitmapPadding::SetWithoutNulls, Ok(())),
+            (&[0b01], 1, BitmapPadding::SetWithoutNulls, invalid),
+            (&[], 2, BitmapPadding::SetWithoutNulls, invalid),
+        ] {
+            // Only the first row has a value.
+            assert_eq!(
+                validate_optional_bitmap(bitmap, rows, |row| row == 0, padding),
+                expected,
+                "{bitmap:?}, {rows} rows"
+            );
+        }
+    }
+}

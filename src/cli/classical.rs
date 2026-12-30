@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use crate::{
-    output::{ClassicalOutputContext, ClassicalOutputWriter},
+    output::{require_new_or_empty_directory, ClassicalOutputContext, ClassicalOutputWriter},
     spatial::{
         ClassicalSpatialAnalysisNode, ClassicalSpatialConfig, ClassicalSpatialError,
         ClassicalSpatialLimits,
@@ -17,12 +17,14 @@ use super::{
 const NODE_ID: &str = "classical-spatial-analysis";
 
 pub(super) fn run(request: ClassicalRequest) -> Result<()> {
+    require_new_or_empty_directory(&request.source.out)?;
     let prepared = prepare(&request)?;
     let run = run_in_memory(&prepared, NODE_ID, ClassicalSpatialAnalysisNode::new)?;
     write_output(&request, "classical", run)
 }
 
 pub(super) fn run_project(project_path: PathBuf, request: ClassicalRequest) -> Result<()> {
+    require_new_or_empty_directory(&request.source.out)?;
     let (prepared, sources) =
         prepare_with_sources(&request.source, "classical", || prepare(&request))?;
     run_durable(

@@ -14,7 +14,7 @@ use super::conditional_multitype_mark::{
 use super::cross_backend::{fit_scenarios, scale_scenarios, total_work, HALF_TO_DOUBLE};
 use super::publish_json;
 use super::CliError;
-use super::PosteriorSamplingArgs;
+use super::NutsArgs;
 
 const LABEL: &str = "conditional multitype";
 const MINIMUM_SD: f64 = 1e-12;
@@ -27,10 +27,10 @@ pub(crate) struct Args {
     #[command(flatten)]
     model: ConditionalMarkModelArgs,
     #[command(flatten)]
-    nuts: PosteriorSamplingArgs,
+    nuts: NutsArgs,
     #[command(flatten)]
     limits: ConditionalMarkLimitArgs,
-    /// Upper bound on total draw parameter work.
+    /// Upper bound on chains × draws per chain × model parameters, summed over all fits.
     #[arg(long)]
     maximum_total_draw_parameter_work: u64,
     /// Upper bound on working bytes.

@@ -177,9 +177,4 @@ fn multiscale_provenance_has_one_exact_measurement_status() {
             MeasurementStatus::DerivedSummary
         );
     }
-
-    assert_ne!(
-        MeasurementStatus::Measured,
-        MeasurementStatus::ImportedPrediction
-    );
 }

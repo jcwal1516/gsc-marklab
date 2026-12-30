@@ -44,6 +44,138 @@ fn linear_and_rbf_mmd_match_a_slow_reference() {
 }
 
 #[test]
+fn splits_that_tie_in_exact_arithmetic_count_as_extreme() {
+    // With a linear kernel and the diagonal, MMD is the squared difference of group means.
+    // The offset makes it a small difference of large kernel sums.
+    let hundredths = [
+        100_010, 100_070, 100_050, 100_030, 100_020, 100_080, 100_060, 100_040,
+    ];
+    let fingerprints = hundredths
+        .iter()
+        .enumerate()
+        .map(|(index, value)| Fingerprint {
+            patient_id: format!("p-{index}"),
+            group: if index < 4 { "A" } else { "B" }.into(),
+            features: vec!["x".into()],
+            values: vec![*value as f64 / 100.0],
+        })
+        .collect::<Vec<_>>();
+    let squared_difference = |labels: &[bool]| {
+        let difference = hundredths
+            .iter()
+            .zip(labels)
+            .map(|(value, in_a)| if *in_a { *value } else { -value })
+            .sum::<i128>();
+        (difference * difference, 1)
+    };
+    let observed_labels = (0..8).map(|index| index < 4).collect::<Vec<_>>();
+    let spec = MmdPermutationSpec {
+        group_a: "A".into(),
+        group_b: "B".into(),
+        kernel: MmdKernel::Linear,
+        estimator: MmdEstimator::Biased,
+        permutations: 999,
+        seed: 47,
+    };
+    let shuffles = Shuffles {
+        namespace: NAMESPACE,
+        seed: spec.seed,
+        permutations: spec.permutations,
+        blocks: &one_block(8),
+    };
+    let null = shuffles
+        .labels(&observed_labels)
+        .map(|labels| squared_difference(&labels));
+    assert_eq!(
+        patient_level_mmd(&fingerprints, &spec)
+            .expect("MMD result")
+            .p_value,
+        Tails::count_exact(squared_difference(&observed_labels), null)
+            .p_value(PermutationAlternative::Greater)
+    );
+}
+
+#[test]
+fn rbf_splits_that_tie_in_exact_arithmetic_count_as_extreme() {
+    // Each split weights the kernel at every squared distance by an integer. Exponentials of
+    // distinct rationals are linearly independent over the rationals, so two splits tie exactly
+    // when all their weights agree.
+    let tenths = [7_i32, 3, 8, 5, 1, 4, 2, 6];
+    let fingerprints = tenths
+        .iter()
+        .enumerate()
+        .map(|(index, value)| Fingerprint {
+            patient_id: format!("p-{index}"),
+            group: if index < 4 { "A" } else { "B" }.into(),
+            features: vec!["x".into()],
+            values: vec![f64::from(*value) / 10.0],
+        })
+        .collect::<Vec<_>>();
+    for (estimator, within, between) in [
+        (MmdEstimator::Biased, 1, 1),
+        // Twelve ordered pairs within each group against sixteen between them.
+        (MmdEstimator::Unbiased, 4, 3),
+    ] {
+        let split = |labels: &[bool]| {
+            let mut weights = [0_i32; 8];
+            for left in 0..8 {
+                for right in 0..8 {
+                    let steps = (tenths[left] - tenths[right]).unsigned_abs() as usize;
+                    if steps > 0 {
+                        weights[steps] += if labels[left] == labels[right] {
+                            within
+                        } else {
+                            -between
+                        };
+                    }
+                }
+            }
+            let value = weights
+                .iter()
+                .enumerate()
+                .map(|(steps, weight)| {
+                    let distance = steps as f64 / 10.0;
+                    f64::from(*weight) * (-distance * distance / (2.0 * 0.3 * 0.3)).exp()
+                })
+                .sum::<f64>();
+            (weights, value)
+        };
+        let observed_labels = (0..8).map(|index| index < 4).collect::<Vec<_>>();
+        let observed = split(&observed_labels);
+        let spec = MmdPermutationSpec {
+            group_a: "A".into(),
+            group_b: "B".into(),
+            kernel: MmdKernel::Rbf { bandwidth: 0.3 },
+            estimator,
+            permutations: 999,
+            seed: 47,
+        };
+        let shuffles = Shuffles {
+            namespace: NAMESPACE,
+            seed: spec.seed,
+            permutations: spec.permutations,
+            blocks: &one_block(8),
+        };
+        let extreme = shuffles
+            .labels(&observed_labels)
+            .map(|labels| split(&labels))
+            .filter(|(weights, value)| {
+                let tied = *weights == observed.0;
+                assert!(tied || (value - observed.1).abs() > 1e-6);
+                tied || *value > observed.1
+            })
+            .count();
+        assert_eq!(
+            patient_level_mmd(&fingerprints, &spec)
+                .expect("MMD result")
+                .p_value,
+            (extreme as f64 + 1.0) / 1000.0,
+            "{estimator:?}"
+        );
+    }
+}
+
+#[test]
 fn blocked_mmd_matches_a_patient_id_keyed_slow_reference() {
     let fingerprints = blocked_fingerprints();
     let assignments = north_south_assignments();

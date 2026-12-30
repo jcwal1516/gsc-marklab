@@ -1,4 +1,5 @@
 use marklab_cohort::InferenceDesign;
+use marklab_core::Enclosure;
 
 use crate::{
     geom::window::ObservationWindow2D,
@@ -46,6 +47,7 @@ pub fn global_moran_permutation(
         &inference_design,
         design,
         null_expectation,
+        weights.rounding_errors(&values).0,
         |values| weights.evaluate(values),
     )?;
 
@@ -105,6 +107,7 @@ pub fn global_geary_permutation(
         &inference_design,
         design,
         null_expectation,
+        weights.rounding_errors(&values).1,
         |values| weights.evaluate_geary(values),
     )?;
 
@@ -136,9 +139,23 @@ fn random_labeling_test(
     inference_design: &InferenceDesign,
     design: &GlobalMoranDesign,
     null_expectation: f64,
+    rounding_error: f64,
     evaluate: impl Fn(&[f64]) -> Result<f64, GlobalMoranError>,
 ) -> Result<(f64, f64), GlobalMoranError> {
     let statistic = evaluate(values)?;
+    let bounds = |value: f64| match design.alternative {
+        GlobalMoranAlternative::Less | GlobalMoranAlternative::Greater => {
+            Enclosure::around(value, rounding_error)
+        }
+        // The expectation averages the same statistic over relabelings, and its block moments
+        // add at most eight units of 2^-52 for each point.
+        GlobalMoranAlternative::TwoSided => Enclosure::around(
+            value - null_expectation,
+            2.0 * rounding_error + 8.0 * f64::EPSILON * values.len() as f64,
+        )
+        .abs(),
+    };
+    let observed_bounds = bounds(statistic);
     let mut extreme = 0_usize;
     for replicate in 0..design.permutations {
         let permuted = inference_design
@@ -147,12 +164,11 @@ fn random_labeling_test(
             .iter()
             .map(|source| values[*source])
             .collect::<Vec<_>>();
-        let candidate = evaluate(&permuted)?;
+        let candidate = bounds(evaluate(&permuted)?);
         extreme += usize::from(match design.alternative {
-            GlobalMoranAlternative::Less => candidate <= statistic,
-            GlobalMoranAlternative::Greater => candidate >= statistic,
-            GlobalMoranAlternative::TwoSided => {
-                (candidate - null_expectation).abs() >= (statistic - null_expectation).abs()
+            GlobalMoranAlternative::Less => candidate.at_most(observed_bounds),
+            GlobalMoranAlternative::Greater | GlobalMoranAlternative::TwoSided => {
+                candidate.at_least(observed_bounds)
             }
         });
     }

@@ -1,10 +1,10 @@
 use serde::Serialize;
 
 use super::{
-    evolve_interface_level_set, mean, simulate_agent_competition, simulate_reaction_diffusion,
-    simulate_vascular_transport, Agent, AgentCompetitionSpec, LevelSetSpec, LevelSetStateCell,
-    ReactionDiffusionSpec, ReactionDiffusionStateCell, ReactionModel, SimulationError,
-    VascularTransportSpec, VascularTransportStateCell,
+    agent_competition::continue_agent_competition, evolve_interface_level_set, mean,
+    simulate_reaction_diffusion, simulate_vascular_transport, Agent, AgentCompetitionSpec,
+    LevelSetSpec, LevelSetStateCell, ReactionDiffusionSpec, ReactionDiffusionStateCell,
+    ReactionModel, SimulationError, VascularTransportSpec, VascularTransportStateCell,
 };
 use marklab_core::backend::ClaimStatus;
 
@@ -99,6 +99,7 @@ pub fn simulate_mechanistic_tissue(
     let mut density = spec.initial_density_row_major.clone();
     let mut phi = spec.initial_phi_row_major.clone();
     let mut agents = spec.agents.agents.clone();
+    let mut next_birth_id = 1;
     let mut intervals = Vec::with_capacity(spec.coupled_intervals as usize);
     let mut final_oxygen = Vec::new();
     let mut final_density = Vec::new();
@@ -200,7 +201,7 @@ pub fn simulate_mechanistic_tissue(
                 oxygen_saturation,
                 spec.agent_hypoxia_death_rate,
             );
-            let agent_result = simulate_agent_competition(agent_spec)?;
+            let agent_result = continue_agent_competition(agent_spec, &mut next_birth_id)?;
             agents = agent_result.final_agents;
             (agent_result.completed_events, agent_result.pair_visits)
         };

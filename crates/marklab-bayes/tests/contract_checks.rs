@@ -1,5 +1,6 @@
 use marklab_bayes::protocol::{
-    conditional_multitype_mark as mark, conditional_multitype_mark_agreement as mark_agreement,
+    arbitrary_window_ipp_agreement as ipp_agreement, conditional_multitype_mark as mark,
+    conditional_multitype_mark_agreement as mark_agreement,
     correlated_replicated_arbitrary_window_multitype_lgcp as correlated,
     joint_replicated_location_embedding as joint_embedding,
     joint_replicated_location_mark as joint_mark, replay_agreement::Replay,
@@ -22,13 +23,17 @@ use marklab_bayes::{
     BackendContract, BayesError, BetaBinomialGroupGenderPatientData,
     BetaBinomialGroupGenderRegressionSpec, BetaBinomialGroupGenderRegressionWorkerRequest,
     BetaBinomialGroupGenderSlideData, BetaBinomialGroupGenderSlideHierarchySpec,
-    BetaBinomialGroupGenderSlideHierarchyWorkerRequest, ClaimStatus, DiagnosticPolicy,
-    GpObservation, GpPredictionCoordinate, HierarchicalPatientData, McseScalarSummary,
-    NonproportionalOrdinalGroupSiteSpec, NonproportionalOrdinalGroupSiteWorkerRequest,
-    NonproportionalOrdinalGroupSiteWorkerResult, NutsSamplingSpec, OrdinalGroupSitePatientData,
-    SbcControls, StudentTHierarchySpec, StudentTHierarchyWorkerRequest,
-    StudentTHierarchyWorkerResult, VariationalGpSpec, VariationalGpWorkerRequest,
-    VariationalGpWorkerResult,
+    BetaBinomialGroupGenderSlideHierarchyWorkerRequest,
+    BetaBinomialGroupGenderSlideHierarchyWorkerResult, ClaimStatus, DiagnosticPolicy,
+    DirichletMultinomialGroupSpec, DirichletMultinomialGroupWorkerRequest,
+    DirichletMultinomialGroupWorkerResult, DirichletMultinomialPatientData, GpObservation,
+    GpPredictionCoordinate, HierarchicalPatientData, InhomogeneousPoissonEvent,
+    InhomogeneousPoissonFitSpec, InhomogeneousPoissonFitWorkerRequest, McseScalarSummary,
+    MidpointQuadratureValue, NonproportionalOrdinalGroupSiteSpec,
+    NonproportionalOrdinalGroupSiteWorkerRequest, NonproportionalOrdinalGroupSiteWorkerResult,
+    NutsSamplingSpec, OrdinalGroupSitePatientData, RectangularWindow, SbcControls,
+    StudentTHierarchySpec, StudentTHierarchyWorkerRequest, StudentTHierarchyWorkerResult,
+    VariationalGpSpec, VariationalGpWorkerRequest, VariationalGpWorkerResult,
 };
 use marklab_core::backend::versions::{JAX_VERSION, NUMPYRO_VERSION, NUMPY_VERSION, PYMC_VERSION};
 use marklab_core::vocabulary::{NullHypothesis, StatisticalUnit};
@@ -145,7 +150,10 @@ fn group_gender(
     reference_group: &str,
     reference_gender: &str,
     sampling: NutsSamplingSpec,
-) -> [Result<(), BayesError>; 2] {
+) -> (
+    Result<BetaBinomialGroupGenderRegressionWorkerRequest, BayesError>,
+    Result<BetaBinomialGroupGenderSlideHierarchyWorkerRequest, BayesError>,
+) {
     let rows = (0..16).map(|index| {
         let group = if index % 2 == 0 {
             reference_group
@@ -173,18 +181,22 @@ fn group_gender(
         .collect();
     let slides = rows
         .flat_map(|(index, group, gender)| {
-            ["a", "b"].map(|slide| BetaBinomialGroupGenderSlideData {
-                slide_id: format!("slide-{index}-{slide}"),
-                patient_id: format!("patient-{index}"),
-                group: group.clone(),
-                gender: gender.clone(),
-                successes: 1,
-                trials: 10,
+            // The patient proportion is `tenths / 10`. Slide a is 1/10 below it, b 1/30 above.
+            let tenths = [2, 5, 3, 6][index % 4];
+            [("a", tenths - 1, 10), ("b", 3 * tenths + 1, 30)].map(|(slide, successes, trials)| {
+                BetaBinomialGroupGenderSlideData {
+                    slide_id: format!("slide-{index}-{slide}"),
+                    patient_id: format!("patient-{index}"),
+                    group: group.clone(),
+                    gender: gender.clone(),
+                    successes,
+                    trials,
+                }
             })
         })
         .collect();
     let digest = || "0".repeat(64);
-    [
+    (
         BetaBinomialGroupGenderRegressionWorkerRequest::new(
             BetaBinomialGroupGenderRegressionSpec {
                 reference_group: reference_group.into(),
@@ -202,8 +214,7 @@ fn group_gender(
             digest(),
             digest(),
             60,
-        )
-        .map(drop),
+        ),
         BetaBinomialGroupGenderSlideHierarchyWorkerRequest::new(
             BetaBinomialGroupGenderSlideHierarchySpec {
                 reference_group: reference_group.into(),
@@ -222,16 +233,15 @@ fn group_gender(
             digest(),
             digest(),
             60,
-        )
-        .map(drop),
-    ]
+        ),
+    )
 }
 
 #[test]
 fn group_gender_requests_follow_the_sampling_and_identifier_contracts() {
-    for request in group_gender("reference", "female", sampling()) {
-        request.expect("valid request");
-    }
+    let (patients, slides) = group_gender("reference", "female", sampling());
+    patients.expect("valid patient request");
+    slides.expect("valid slide request");
     let with = |change: fn(&mut NutsSamplingSpec)| {
         let mut spec = sampling();
         change(&mut spec);
@@ -270,13 +280,243 @@ fn group_gender_requests_follow_the_sampling_and_identifier_contracts() {
             sampling(),
         ),
     ] {
-        for request in group_gender(group, gender, spec) {
+        let (patients, slides) = group_gender(group, gender, spec);
+        for request in [patients.map(drop), slides.map(drop)] {
             assert!(
                 matches!(request, Err(BayesError::InvalidSpec(_))),
                 "accepted {case}"
             );
         }
     }
+}
+
+#[test]
+fn slide_hierarchy_results_echo_the_observed_differences() {
+    let request = group_gender("reference", "female", sampling()).1.unwrap();
+    let mut patients = Vec::new();
+    for slides in request.slides.chunks(2) {
+        let [a, b] = slides else { unreachable!() };
+        patients.push(json!({
+            "patient_id": a.patient_id, "group": a.group, "gender": a.gender, "slide_count": 2,
+            "successes": a.successes + b.successes, "trials": 40,
+            "observed_proportion": (a.successes + b.successes) as f64 / 40.0,
+            "random_log_odds_effect": summary(0.0), "posterior_probability": summary(0.4),
+        }));
+    }
+    let slides = request
+        .slides
+        .iter()
+        .map(|slide| {
+            json!({
+                "slide_id": slide.slide_id, "patient_id": slide.patient_id, "group": slide.group,
+                "gender": slide.gender, "successes": slide.successes, "trials": slide.trials,
+                "observed_proportion": slide.successes as f64 / slide.trials as f64,
+                "posterior_patient_probability": summary(0.4),
+            })
+        })
+        .collect::<Vec<_>>();
+    // Patient proportions are 0.2 and 0.3 (reference) against 0.5 and 0.6 (comparison), and 0.2
+    // and 0.5 (female) against 0.3 and 0.6 (male). Every patient's slides are 1/10 below and 1/30
+    // above the patient, so their mean absolute deviation is 1/15.
+    let result = json!({
+        "format": "marklab.pymc_beta_binomial_group_gender_slide_hierarchy_worker_result",
+        "version": 1, "backend": request.backend, "request_sha256": REQUEST,
+        "fit_state": "complete", "sampling": sampled(),
+        "posterior": {
+            "intercept_log_odds": summary(0.0), "group_log_odds_effect": summary(0.0),
+            "gender_log_odds_effect": summary(0.0), "patient_log_odds_sd": summary(1.0),
+            "slide_concentration": summary(1.0),
+            "reference_group_reference_gender_probability": summary(0.4),
+            "comparison_group_reference_gender_probability": summary(0.4),
+            "reference_group_comparison_gender_probability": summary(0.4),
+            "comparison_group_comparison_gender_probability": summary(0.4),
+            "marginal_reference_group_probability": summary(0.4),
+            "marginal_comparison_group_probability": summary(0.4),
+            "marginal_probability_difference_comparison_minus_reference": summary(0.0),
+            "group_odds_ratio": summary(1.0), "gender_odds_ratio": summary(1.0),
+            "slide_overdispersion_mean": 0.5,
+        },
+        "patients": patients, "slides": slides, "diagnostics": diagnostics(),
+        "posterior_predictive": {
+            "observed_total_successes": 256, "replicated_total_successes_mean": 256.0,
+            "probability_replicated_total_successes_at_least_observed": 0.5,
+            "observed_patient_group_mean_proportion_difference": 0.3,
+            "replicated_patient_group_mean_proportion_difference_mean": 0.3,
+            "probability_replicated_patient_group_difference_at_least_observed": 0.5,
+            "observed_patient_gender_mean_proportion_difference": 0.1,
+            "replicated_patient_gender_mean_proportion_difference_mean": 0.1,
+            "probability_replicated_patient_gender_difference_at_least_observed": 0.5,
+            "observed_mean_absolute_slide_patient_deviation": 1.0 / 15.0,
+            "replicated_mean_absolute_slide_patient_deviation_mean": 0.1,
+            "probability_replicated_slide_deviation_at_least_observed": 0.5,
+        },
+    });
+    rejects(
+        "slide hierarchy",
+        &result,
+        |result: BetaBinomialGroupGenderSlideHierarchyWorkerResult| {
+            result.validate(&request, REQUEST)
+        },
+        &[
+            (
+                "/posterior_predictive/observed_patient_group_mean_proportion_difference",
+                json!(-0.3),
+            ),
+            (
+                "/posterior_predictive/observed_patient_gender_mean_proportion_difference",
+                json!(0.3),
+            ),
+            (
+                "/posterior_predictive/observed_mean_absolute_slide_patient_deviation",
+                json!(0.0),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn dirichlet_multinomial_results_echo_the_observed_group_means() {
+    let request = DirichletMultinomialGroupWorkerRequest::new(
+        DirichletMultinomialGroupSpec {
+            reference_group: "reference".into(),
+            comparison_group: "comparison".into(),
+            class_ids: ["A", "B", "C"].map(str::to_owned).to_vec(),
+            logit_prior_sd: 1.0,
+            group_effect_prior_sd: 1.0,
+            concentration_prior_sd: 1.0,
+            patients: (0..8)
+                .map(|index| {
+                    let (group, counts) = [
+                        ("reference", [2, 3, 5]),
+                        ("reference", [8, 4, 8]),
+                        ("comparison", [5, 3, 2]),
+                        ("comparison", [6, 10, 4]),
+                    ][index % 4];
+                    DirichletMultinomialPatientData {
+                        patient_id: format!("patient-{index}"),
+                        group: group.into(),
+                        counts: counts.to_vec(),
+                    }
+                })
+                .collect(),
+        },
+        sampling(),
+        "0".repeat(64),
+        "1".repeat(64),
+        60,
+    )
+    .unwrap();
+    // Means of the patient proportions, not of the pooled counts: (0.2 + 0.4) / 2 for class A.
+    let observed = [("A", 0.3, 0.4), ("B", 0.25, 0.4), ("C", 0.45, 0.2)];
+    let probability = 1.0 / 3.0;
+    let result = json!({
+        "format": "marklab.pymc_dirichlet_multinomial_group_worker_result", "version": 1,
+        "backend": request.backend, "request_sha256": REQUEST, "fit_state": "complete",
+        "sampling": sampled(),
+        "posterior": {
+            "classes": observed.map(|(class_id, _, _)| json!({
+                "class_id": class_id, "reference_probability": summary(probability),
+                "comparison_probability": summary(probability),
+                "difference_comparison_minus_reference": summary(0.0),
+            })),
+            "concentration": summary(1.0), "overdispersion_mean": 0.5,
+        },
+        "diagnostics": diagnostics(),
+        "posterior_predictive": {
+            "classes": observed.map(|(class_id, reference, comparison)| json!({
+                "class_id": class_id, "observed_reference_mean_proportion": reference,
+                "observed_comparison_mean_proportion": comparison,
+                "replicated_reference_mean_proportion": probability,
+                "replicated_comparison_mean_proportion": probability,
+                "probability_replicated_difference_at_least_observed": 0.5,
+            })),
+        },
+    });
+    rejects(
+        "Dirichlet-multinomial",
+        &result,
+        |result: DirichletMultinomialGroupWorkerResult| result.validate(&request, REQUEST),
+        &[
+            (
+                "/posterior_predictive/classes/0/observed_reference_mean_proportion",
+                json!(0.4),
+            ),
+            (
+                "/posterior_predictive/classes/2/observed_comparison_mean_proportion",
+                json!(0.45),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn ipp_numpyro_refits_reject_inverted_intervals() {
+    let source = InhomogeneousPoissonFitWorkerRequest::new(
+        InhomogeneousPoissonFitSpec {
+            window: RectangularWindow {
+                xmin_um: 0.0,
+                ymin_um: 0.0,
+                xmax_um: 4.0,
+                ymax_um: 1.0,
+            },
+            grid_x: 4,
+            grid_y: 1,
+            events: (0..20)
+                .map(|index| InhomogeneousPoissonEvent {
+                    event_id: format!("e{index}"),
+                    x_um: 0.5,
+                    y_um: 0.5,
+                    covariate: 0.0,
+                    offset: 0.0,
+                })
+                .collect(),
+            quadrature: (0..4)
+                .map(|ix| MidpointQuadratureValue {
+                    ix,
+                    iy: 0,
+                    covariate: f64::from(ix),
+                    offset: 0.0,
+                })
+                .collect(),
+            intercept_prior_mean: 0.0,
+            intercept_prior_sd: 1.0,
+            coefficient_prior_mean: 0.0,
+            coefficient_prior_sd: 1.0,
+        },
+        sampling(),
+        "0".repeat(64),
+        "1".repeat(64),
+        60,
+    )
+    .unwrap();
+    let request = ipp_agreement::NumpyroRequest {
+        format: "request",
+        version: 1,
+        backend: contract("numpyro"),
+        jax_version: JAX_VERSION,
+        source_request_sha256: SOURCE,
+        source_request: &source,
+    };
+    let result = json!({
+        "format": "marklab.numpyro_arbitrary_window_ipp_result", "version": 1,
+        "backend": request.backend, "jax_version": JAX_VERSION, "request_sha256": REQUEST,
+        "source_request_sha256": SOURCE, "fit_state": "complete", "sampling": sampled(),
+        "posterior": {"intercept": scalar(0.0), "coefficient": scalar(0.0)},
+        "diagnostics": diagnostics(), "total_expected_count_mean": 20.0,
+        "replicated_total_mean": 20.0, "replicated_total_sd": 4.0,
+    });
+    rejects(
+        "exact-window IPP refit",
+        &result,
+        |result: ipp_agreement::NumpyroResult| {
+            ipp_agreement::validate_numpyro(&result, &request, REQUEST, &source, SOURCE)
+        },
+        &[
+            ("/posterior/intercept/interval_lower", json!(9.0)),
+            ("/posterior/coefficient/interval_upper", json!(-9.0)),
+            ("/posterior/coefficient/sd", json!(0.0)),
+        ],
+    );
 }
 
 fn lgcp_request() -> lgcp::WorkerRequest {
@@ -770,6 +1010,7 @@ fn multitype_numpyro_refits_reject_invalid_summaries() {
         ("/pattern_type_effects/1/effect/sd", json!(-1.0)),
         ("/node_type_posteriors/0/latent_effect/sd", json!(-1.0)),
         ("/node_type_posteriors/0/expected_count/sd", json!(-1.0)),
+        ("/node_type_posteriors/0/expected_count", summary(-1.0)),
     ]);
     let request = multitype_request();
     let fit = with(
@@ -1624,6 +1865,25 @@ fn cached_correlated_multitype_documents_pass_the_fresh_result_checks() {
     };
     correlated::validate_worker(&serde_json::from_value(fit).unwrap(), &context)
         .expect("genuine fit");
+    // The reference type leads the type order even when its name does not sort first.
+    let renamed = |value: &Value| -> Value {
+        serde_json::from_str(&value.to_string().replace("\"A\"", "\"tumor\"")).unwrap()
+    };
+    let renamed_source = renamed(&source_value);
+    rejects(
+        "correlated document with a reference type that sorts last",
+        &renamed(&document),
+        |result: correlated::Output| {
+            result.validate_for(&correlated::ValidationContext {
+                source_value: &renamed_source,
+                ..context
+            })
+        },
+        &[(
+            "/cross_type_correlations",
+            json!([{"type_a": "B", "type_b": "tumor", "correlation": summary(0.2)}]),
+        )],
+    );
     let mut corruptions = misreported();
     corruptions.extend([
         ("/backend/worker_sha256", json!("other")),

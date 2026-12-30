@@ -7,7 +7,7 @@ use marklab_bayes::advanced::thomas_cluster::{
 use marklab_core::backend::{sha256_hex, WorkerError};
 
 use super::topology::{publish_json, read_input};
-use crate::cli_error::CliError;
+use crate::cli_error::{schema_error, CliError};
 use crate::worker_process::{installed_worker, run_python_worker, WorkerAssets, WorkerBackend};
 
 const THOMAS_BACKEND: WorkerBackend = WorkerBackend::jax_cpu("NumPy/SciPy/ArviZ worker");
@@ -30,11 +30,7 @@ fn exchange<Response: serde::de::DeserializeOwned>(
 }
 
 fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8], context: &str) -> Result<T, CliError> {
-    serde_json::from_slice(bytes).map_err(|error| {
-        CliError::Json(<serde_json::Error as serde::de::Error>::custom(format!(
-            "{context} schema mismatch: {error}"
-        )))
-    })
+    serde_json::from_slice(bytes).map_err(|error| schema_error(context, error))
 }
 
 fn worker_error(error: WorkerError) -> CliError {

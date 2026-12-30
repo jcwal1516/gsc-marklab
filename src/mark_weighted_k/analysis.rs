@@ -144,6 +144,7 @@ fn evaluate(
     let mut pair_ends = vec![0_usize; width];
     let mut product_starts = vec![NeumaierSum::new(); width];
     let mut product_ends = vec![NeumaierSum::new(); width];
+    let mut starting_masses = vec![0.0_f64; width];
     for boundary in plan.geometry.boundary_distances() {
         let end = radii_um.partition_point(|radius| *radius <= *boundary);
         eligible_ends[end] = eligible_ends[end]
@@ -165,12 +166,15 @@ fn evaluate(
             .ok_or(MarkWeightedKError::SizeOverflow)?;
         let product = f64::from(marks[pair.source]) * f64::from(marks[pair.target]);
         product_starts[start].add(product);
+        starting_masses[start] += product;
         product_ends[end].add(product);
     }
 
     let mut eligible_centers = marks.len();
     let mut active_pairs = 0_usize;
     let mut active_product_sum = NeumaierSum::new();
+    // Products that have ended still leave their rounding error in the running sum.
+    let mut summed_mass = 0.0;
     let mut curve = CurveEvaluation::try_with_capacity(radii_um.len())
         .map_err(|_| MarkWeightedKError::AllocationFailed)?;
     for (index, radius_um) in radii_um.iter().copied().enumerate() {
@@ -183,6 +187,7 @@ fn evaluate(
             .ok_or(MarkWeightedKError::SizeOverflow)?;
         active_product_sum.subtract_sum(&product_ends[index]);
         active_product_sum.add_sum(&product_starts[index]);
+        summed_mass += starting_masses[index];
         let product_sum = if active_pairs == 0 {
             0.0
         } else {
@@ -204,6 +209,10 @@ fn evaluate(
             )
         };
         curve.values.push(weighted_k.unwrap_or(0.0));
+        curve.rounding.push(
+            area_um2 * (4.0 * f64::EPSILON * summed_mass / normalization)
+                / denominator.max(1) as f64,
+        );
         curve.eligible.push(weighted_k.is_some());
         curve.points.push(MarkWeightedKPoint {
             radius_um,

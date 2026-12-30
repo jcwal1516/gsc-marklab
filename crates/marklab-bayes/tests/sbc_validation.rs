@@ -1,6 +1,8 @@
 use marklab_bayes::{
-    BayesError, GriddedLgcpFitSpec, GriddedLgcpFitWorkerRequest, GriddedLgcpSpec,
-    InhomogeneousPoissonEvent, MidpointQuadratureValue, NumpyroGriddedLgcpSbcWorkerRequest,
+    BayesError, BetaBinomialHierarchySpec, BetaBinomialHierarchyWorkerRequest,
+    BetaBinomialPatientData, GriddedLgcpFitSpec, GriddedLgcpFitWorkerRequest, GriddedLgcpSpec,
+    InhomogeneousPoissonEvent, MidpointQuadratureValue, NumpyroBetaBinomialSbcWorkerRequest,
+    NumpyroBetaBinomialSbcWorkerResult, NumpyroGriddedLgcpSbcWorkerRequest,
     NumpyroGriddedLgcpSbcWorkerResult, NumpyroHierarchySbcWorkerRequest,
     NumpyroHierarchySbcWorkerResult, NutsSamplingSpec, RectangularWindow, SbcControls,
 };
@@ -343,7 +345,7 @@ fn sbc_results_reject_nonconverged_rows_and_require_failure_disposition() {
                 jitter: 1e-6,
             },
         },
-        sampling,
+        sampling.clone(),
         "a".repeat(64),
         "b".repeat(64),
         300,
@@ -358,25 +360,64 @@ fn sbc_results_reject_nonconverged_rows_and_require_failure_disposition() {
     )
     .unwrap();
 
-    for is_gridded in [false, true] {
-        let (request, parameters, format) = if is_gridded {
-            (
-                serde_json::to_value(&gridded).unwrap(),
-                vec!["intercept", "coefficient", "latent_cell"],
-                "marklab.numpyro_gridded_lgcp_sbc_worker_result",
-            )
-        } else {
-            (
-                serde_json::to_value(&hierarchy).unwrap(),
-                vec!["global_mean", "between_patient_sd"],
-                "marklab.numpyro_hierarchical_sbc_worker_result",
-            )
-        };
+    let beta_binomial = NumpyroBetaBinomialSbcWorkerRequest::new(
+        BetaBinomialHierarchyWorkerRequest::new(
+            BetaBinomialHierarchySpec {
+                population_alpha: 2.0,
+                population_beta: 2.0,
+                concentration_prior_sd: 20.0,
+                patients: (0..8)
+                    .map(|index| BetaBinomialPatientData {
+                        patient_id: format!("patient-{index}"),
+                        successes: 5,
+                        trials: 10,
+                    })
+                    .collect(),
+            },
+            sampling,
+            "a".repeat(64),
+            "b".repeat(64),
+            300,
+        )
+        .unwrap(),
+        controls,
+        "a".repeat(64),
+        "b".repeat(64),
+        300,
+    )
+    .unwrap();
+
+    for (request, parameters, format) in [
+        (
+            serde_json::to_value(&hierarchy).unwrap(),
+            vec!["global_mean", "between_patient_sd"],
+            "marklab.numpyro_hierarchical_sbc_worker_result",
+        ),
+        (
+            serde_json::to_value(&gridded).unwrap(),
+            vec!["intercept", "coefficient", "latent_cell"],
+            "marklab.numpyro_gridded_lgcp_sbc_worker_result",
+        ),
+        (
+            serde_json::to_value(&beta_binomial).unwrap(),
+            vec![
+                "population_probability",
+                "concentration",
+                "patient_probability_0",
+            ],
+            "marklab.numpyro_beta_binomial_hierarchy_sbc_worker_result",
+        ),
+    ] {
+        let reports_ebfmi = !format.contains("hierarchical");
         let validate = |result: Value| -> Result<(), BayesError> {
-            if is_gridded {
+            if format.contains("gridded") {
                 serde_json::from_value::<NumpyroGriddedLgcpSbcWorkerResult>(result)
                     .unwrap()
                     .validate(&gridded, "request")
+            } else if format.contains("beta_binomial") {
+                serde_json::from_value::<NumpyroBetaBinomialSbcWorkerResult>(result)
+                    .unwrap()
+                    .validate(&beta_binomial, "request")
             } else {
                 serde_json::from_value::<NumpyroHierarchySbcWorkerResult>(result)
                     .unwrap()
@@ -389,7 +430,7 @@ fn sbc_results_reject_nonconverged_rows_and_require_failure_disposition() {
                     "replicate": replicate, "r_hat": 1.0, "ess_bulk": 1000.0,
                     "ess_tail": 1000.0, "divergences": 0, "max_tree_depth_hits": 0,
                 });
-                if is_gridded {
+                if reports_ebfmi {
                     row["minimum_ebfmi"] = json!(0.8);
                 }
                 for name in &parameters {
@@ -419,6 +460,17 @@ fn sbc_results_reject_nonconverged_rows_and_require_failure_disposition() {
             "diagnostics": diagnostics,
         });
         validate(result.clone()).unwrap();
+        for name in parameters
+            .iter()
+            .filter(|name| name.contains("probability"))
+        {
+            // A beta draw with a small concentration can round to exactly 0 or 1.
+            for (truth, accepted) in [(0.0, true), (1.0, true), (1.0 + f64::EPSILON, false)] {
+                let mut extreme = result.clone();
+                extreme["replicates"][0][format!("true_{name}")] = json!(truth);
+                assert_eq!(validate(extreme).is_ok(), accepted, "{name} = {truth}");
+            }
+        }
         for (field, value) in [
             ("r_hat", json!(1.02)),
             ("r_hat", json!(0.0)),
@@ -428,7 +480,7 @@ fn sbc_results_reject_nonconverged_rows_and_require_failure_disposition() {
             ("max_tree_depth_hits", json!(1)),
             ("minimum_ebfmi", json!(0.2)),
         ] {
-            if field == "minimum_ebfmi" && !is_gridded {
+            if field == "minimum_ebfmi" && !reports_ebfmi {
                 continue;
             }
             let mut invalid = result.clone();

@@ -1,8 +1,4 @@
-use std::{
-    fs,
-    io::{BufReader, Read},
-    path::{Path, PathBuf},
-};
+use std::{fs, path::PathBuf};
 
 use marklab_prediction::MAXIMUM_LOGISTIC_VALUES;
 use marklab_spectrum::{
@@ -11,15 +7,15 @@ use marklab_spectrum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::feature_table::{
-    check_id, check_name, write_feature_table, write_new_json, FeatureTable, FeatureTableMeta,
+use super::{
+    feature_table::{
+        check_id, check_name, write_feature_table, write_new_json, FeatureTable, FeatureTableMeta,
+    },
+    simulate::{read_input, read_large_json},
 };
-use crate::{
-    bounded_file::{self, BoundedFileError, BoundedReader},
-    MarklabError, Result,
-};
+use crate::{MarklabError, Result};
 
-const MAXIMUM_PREPROCESS_RESULT_BYTES: u64 = 512 * 1024 * 1024;
+const MAXIMUM_PREPROCESS_RESULT_MIB: u64 = 512;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,7 +72,7 @@ pub(super) fn run_preprocess(args: PreprocessArgs) -> Result<()> {
         config,
         out,
     } = args;
-    let bytes = super::simulate::read_input(&config, "spectrum preprocess configuration")?;
+    let bytes = read_input(&config, "spectrum preprocess configuration")?;
     let config: PreprocessConfig = serde_json::from_slice(&bytes)?;
     let (source, input) = match (bruker, text) {
         (Some(bruker), None) => {
@@ -178,7 +174,8 @@ pub(super) fn run_feature_table(args: FeatureTableArgs) -> Result<()> {
             bail!("{}: the file name is not valid UTF-8", path.display());
         };
         check_id(id, ids.len() + 1)?;
-        let result = read_binned_result(path)?;
+        let result: BinnedResult =
+            read_large_json(path, "a preprocess result", MAXIMUM_PREPROCESS_RESULT_MIB)?;
         let Some(binned) = result.binned else {
             bail!(
                 "{}: no binned intensities; preprocess with `binning`",
@@ -237,64 +234,9 @@ pub(super) fn run_feature_table(args: FeatureTableArgs) -> Result<()> {
     write_feature_table(&args.out, &table)
 }
 
-fn read_binned_result(path: &Path) -> Result<BinnedResult> {
-    let reader =
-        bounded_file::open_stream(path, MAXIMUM_PREPROCESS_RESULT_BYTES).map_err(|error| {
-            match error {
-                BoundedFileError::NotRegular | BoundedFileError::TooLarge { .. } => {
-                    unusable_binned_result(path)
-                }
-                BoundedFileError::Io(source) => MarklabError::io(path, source),
-            }
-        })?;
-    parse_binned_result(path, reader)
-}
-
-/// Report excess size before any parse failure caused by truncation.
-fn parse_binned_result(path: &Path, mut reader: BoundedReader<impl Read>) -> Result<BinnedResult> {
-    let parsed = serde_json::from_reader(BufReader::new(&mut reader));
-    if reader.exceeded() {
-        return Err(unusable_binned_result(path));
-    }
-    parsed.map_err(|error| MarklabError::Validation(format!("{}: {error}", path.display())))
-}
-
-fn unusable_binned_result(path: &Path) -> MarklabError {
-    MarklabError::Validation(format!(
-        "{}: a preprocess result must be a regular file of at most 512 MiB",
-        path.display()
-    ))
-}
-
 fn into_marklab(error: SpectrumError) -> MarklabError {
     match error {
         SpectrumError::Io { path, source } => MarklabError::io(path, source),
         other => MarklabError::Validation(other.to_string()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::{io::Cursor, path::Path};
-
-    use super::parse_binned_result;
-    use crate::bounded_file::BoundedReader;
-
-    #[test]
-    fn a_preprocess_result_that_grows_past_the_limit_is_rejected_as_too_large() {
-        let source = br#"{"format":"marklab.spectrum.preprocess","version":1}"#.to_vec();
-        let reader = BoundedReader::new(Cursor::new(source), 12);
-
-        let Err(error) = parse_binned_result(Path::new("binned.json"), reader) else {
-            panic!("a source over the limit must be rejected");
-        };
-        let error = error.to_string();
-
-        assert!(
-            error.contains(
-                "binned.json: a preprocess result must be a regular file of at most 512 MiB"
-            ),
-            "{error}"
-        );
     }
 }

@@ -43,8 +43,9 @@ fn declared_single_pixel_segmentation_perturbation_is_replayed_and_quantified() 
             < 1e-12
     );
     assert_eq!(result["results"][0]["critical_radius_shift_um"], 1.0);
-    assert!(result["results"][0]["diagram_bottleneck"].as_f64().unwrap() >= 0.0);
-    assert!(result["results"][0]["landscape_l2"].as_f64().unwrap() >= 0.0);
+    // Both masks are one connected component without holes, so neither has a finite interval.
+    assert_eq!(result["results"][0]["diagram_bottleneck"], 0.0);
+    assert_eq!(result["results"][0]["landscape_l2"], 0.0);
     assert_eq!(
         result["claim_status"],
         "experimental_declared_segmentation_perturbations"

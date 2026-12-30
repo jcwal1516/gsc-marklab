@@ -4,7 +4,9 @@ use crate::{
     common::matrix::F64Matrix,
     common::stats::{leave_one_out_medians, CenteredSums},
     errors::{MarklabError, Result},
-    inference::scalar_pvalues::{permutation_p_value, Tail},
+    inference::scalar_pvalues::{
+        permutation_p_value_with_rounding, PermutationTestSpec, Rounded, Tail,
+    },
     permutation::envelopes::GlobalEnvelope,
 };
 
@@ -53,15 +55,18 @@ pub(super) fn summarize_permutation_whitening(
         observed_power,
         permutation_powers,
         modes.len(),
+        0.0,
         options,
     )
 }
 
+/// `amplitude_error` bounds the error in the root of every mode's power.
 pub(super) fn summarize_permutation_whitening_from_shells(
     shell_plan: &ShellPlan,
     observed_power: Vec<f64>,
     permutation_powers: F64Matrix,
     n_modes: usize,
+    amplitude_error: f64,
     options: SpectrumPermutationOptions,
 ) -> Result<Option<PermutationWhitenedSpectrum>> {
     if n_modes == 0
@@ -92,6 +97,7 @@ pub(super) fn summarize_permutation_whitening_from_shells(
 
     let mut median_permutation_power = Vec::with_capacity(n_curve_points);
     let mut power_floors = Vec::with_capacity(n_curve_points);
+    let mut power_errors = Vec::with_capacity(n_curve_points);
     // Include the observation in every permuted baseline to preserve rank-test symmetry.
     let mut permutation_baselines =
         F64Matrix::zeros(permutation_powers.row_count(), n_curve_points)
@@ -112,6 +118,11 @@ pub(super) fn summarize_permutation_whitening_from_shells(
         // One shell-relative floor across all runs preserves exchangeability and amplitude invariance.
         let scale = values.iter().copied().fold(0.0_f64, f64::max);
         power_floors.push((scale * f64::EPSILON).max(f64::from_bits(1)));
+        // A shell averages the powers of its modes.
+        power_errors.push(
+            (2.0 * scale.sqrt() + amplitude_error) * amplitude_error
+                + (n_modes as f64 + 4.0) * f64::EPSILON * scale,
+        );
         median_permutation_power.push(baselines[0]);
         for (permutation_index, baseline) in baselines.into_iter().skip(1).enumerate() {
             permutation_baselines
@@ -126,11 +137,12 @@ pub(super) fn summarize_permutation_whitening_from_shells(
         .zip(&power_floors)
         .map(|((observed, baseline), floor)| observed / baseline.max(*floor))
         .collect::<Vec<_>>();
-    let envelope = GlobalEnvelope::from_matrix_with_eligibility(
+    let envelope = GlobalEnvelope::from_matrix_with_rounding(
         &observed_power,
         &permutation_powers,
         options.family_wise_alpha,
         &inference_eligible,
+        &power_errors,
     )?;
 
     let eligible_k_values = eligible_positions
@@ -148,6 +160,27 @@ pub(super) fn summarize_permutation_whitening_from_shells(
         low_count,
         options.fit_low_k_alpha,
     );
+    let readout_errors =
+        |readouts: &SpectrumScalarReadouts, powers: &[f64], baselines: &[f64], whitened: &[f64]| {
+            let errors = eligible_positions
+                .iter()
+                .map(|&index| {
+                    whitening_error(
+                        powers[index],
+                        baselines[index],
+                        power_floors[index],
+                        power_errors[index],
+                    )
+                })
+                .collect::<Vec<_>>();
+            spectrum_readout_errors(readouts, &eligible_k_values, whitened, &errors, low_count)
+        };
+    let observed_errors = readout_errors(
+        &observed_readouts,
+        &observed_power,
+        &median_permutation_power,
+        &eligible_whitened_power,
+    );
     let permutation_readouts = permutation_powers
         .iter_rows()
         .zip(permutation_baselines.iter_rows())
@@ -162,50 +195,55 @@ pub(super) fn summarize_permutation_whitening_from_shells(
                 .iter()
                 .map(|index| whitened[*index])
                 .collect::<Vec<_>>();
-            spectrum_scalar_readouts(
+            let readouts = spectrum_scalar_readouts(
                 &eligible_k_values,
                 &eligible_whitened,
                 low_count,
                 options.fit_low_k_alpha,
-            )
+            );
+            let errors = readout_errors(&readouts, powers, baselines, &eligible_whitened);
+            (readouts, errors)
         })
         .collect::<Vec<_>>();
-    let low_k_null = permutation_readouts
-        .iter()
-        .map(|readout| readout.low_k_excess)
-        .collect::<Vec<_>>();
-    let xi_null = permutation_readouts
-        .iter()
-        .map(|readout| readout.xi_um)
-        .collect::<Option<Vec<_>>>();
-    let alpha_null = permutation_readouts
-        .iter()
-        .map(|readout| readout.alpha)
-        .collect::<Option<Vec<_>>>();
-    let low_k_excess_p_value = Some(permutation_p_value(
-        observed_readouts.low_k_excess,
-        &low_k_null,
+    let p_value = |readout: fn(&SpectrumScalarReadouts) -> Option<f64>,
+                   error: fn(&ReadoutErrors) -> f64,
+                   tail: Tail| {
+        let rounded = |readouts: &SpectrumScalarReadouts, errors: &ReadoutErrors| {
+            readout(readouts).map(|value| Rounded {
+                value,
+                error: error(errors),
+            })
+        };
+        let null = permutation_readouts
+            .iter()
+            .map(|(readouts, errors)| rounded(readouts, errors))
+            .collect::<Option<Vec<_>>>();
+        rounded(&observed_readouts, &observed_errors)
+            .zip(null)
+            .map(|(observed, null)| {
+                permutation_p_value_with_rounding(
+                    observed,
+                    &null,
+                    PermutationTestSpec::for_alpha(tail, options.family_wise_alpha)?,
+                )
+            })
+            .transpose()
+    };
+    let low_k_excess_p_value = p_value(
+        |readouts| Some(readouts.low_k_excess),
+        |errors| errors.low_k_excess,
         Tail::OneSidedHigh,
-        options.family_wise_alpha,
-    )?);
-    let xi_um_p_value = match (observed_readouts.xi_um, xi_null) {
-        (Some(xi_um), Some(null)) => Some(permutation_p_value(
-            xi_um,
-            &null,
-            Tail::TwoSided,
-            options.family_wise_alpha,
-        )?),
-        _ => None,
-    };
-    let alpha_p_value = match (observed_readouts.alpha, alpha_null) {
-        (Some(alpha), Some(null)) => Some(permutation_p_value(
-            alpha,
-            &null,
-            Tail::TwoSided,
-            options.family_wise_alpha,
-        )?),
-        _ => None,
-    };
+    )?;
+    let xi_um_p_value = p_value(
+        |readouts| readouts.xi_um,
+        |errors| errors.xi_um,
+        Tail::TwoSided,
+    )?;
+    let alpha_p_value = p_value(
+        |readouts| readouts.alpha,
+        |errors| errors.alpha,
+        Tail::TwoSided,
+    )?;
 
     Ok(Some(PermutationWhitenedSpectrum {
         k_values,
@@ -230,6 +268,73 @@ pub(super) fn summarize_permutation_whitening_from_shells(
         alpha: observed_readouts.alpha,
         alpha_p_value,
     }))
+}
+
+struct ReadoutErrors {
+    low_k_excess: f64,
+    xi_um: f64,
+    alpha: f64,
+}
+
+/// Bound on the error of a whitened power when the power and its baseline, a median of powers,
+/// each have at most `error`.
+fn whitening_error(power: f64, baseline: f64, floor: f64, error: f64) -> f64 {
+    let whitened = power / baseline.max(floor);
+    let upper = (power + error) / (baseline - error).max(floor);
+    let lower = (power - error).max(0.0) / (baseline + error).max(floor);
+    (upper - whitened).max(whitened - lower) + 2.0 * f64::EPSILON * whitened
+}
+
+fn spectrum_readout_errors(
+    readouts: &SpectrumScalarReadouts,
+    k_values: &[f64],
+    whitened: &[f64],
+    errors: &[f64],
+    low_count: usize,
+) -> ReadoutErrors {
+    let low_k_excess = errors[..low_count].iter().sum::<f64>() / low_count as f64
+        + low_count as f64 * f64::EPSILON * readouts.low_k_excess;
+    // Any shell that may hold the peak may supply the length.
+    let peak = whitened
+        .iter()
+        .zip(errors)
+        .map(|(value, error)| value - error)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let xi_um = readouts.xi_um.map_or(0.0, |xi| {
+        whitened
+            .iter()
+            .zip(errors)
+            .zip(k_values)
+            .filter(|((value, error), _)| *value + *error >= peak)
+            .map(|(_, k)| (2.0 * std::f64::consts::PI / k - xi).abs())
+            .fold(0.0, f64::max)
+    });
+    // The slope weights the errors of the log powers by their centered log frequencies.
+    let logs = k_values[..low_count]
+        .iter()
+        .map(|k| k.ln())
+        .collect::<Vec<_>>();
+    let center = logs.iter().sum::<f64>() / low_count as f64;
+    let spread = logs.iter().map(|log| (log - center).powi(2)).sum::<f64>();
+    let alpha = logs
+        .iter()
+        .zip(whitened.iter().zip(errors))
+        .map(|(log, (value, error))| {
+            let log_error = if value > error {
+                -(-error / value).ln_1p()
+            } else {
+                f64::INFINITY
+            };
+            let arithmetic = 8.0 * f64::EPSILON * (value.ln().abs() + log.abs() + 1.0);
+            ((log - center).abs() + 4.0 * f64::EPSILON) * (log_error + arithmetic)
+        })
+        .sum::<f64>()
+        / spread;
+    ReadoutErrors {
+        low_k_excess,
+        xi_um,
+        alpha: if alpha.is_nan() { f64::INFINITY } else { alpha },
+    }
 }
 
 pub(super) fn spectrum_scalar_readouts(
