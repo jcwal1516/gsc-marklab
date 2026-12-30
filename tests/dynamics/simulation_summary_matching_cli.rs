@@ -50,7 +50,7 @@ fn soft_pair_histogram_matches_the_gaussian_oracle_and_is_permutation_invariant(
         &bins[0]["derivative_sum_wrt_pair_distance"],
         -0.205_896_532_072_599_56,
     );
-    close(&averaged["loss"]["total"], 0.034_972_610_093_673_956);
+    close(&averaged["loss"]["total"], 0.034_972_610_093_673_96);
 
     specification["generated"] = specification["observed"]
         .as_array()
