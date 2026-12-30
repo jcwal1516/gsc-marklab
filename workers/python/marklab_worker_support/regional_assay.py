@@ -4,6 +4,7 @@ from collections import defaultdict
 from itertools import groupby
 
 import numpy as np
+from scipy.spatial import cKDTree
 from scipy.stats import kendalltau, rankdata
 
 from .assay_footprints import (
@@ -18,6 +19,8 @@ from .assay_footprints import (
 )
 from .protocol import integer, number, obj
 from .standardization import inactive_names, negligible
+
+CENTRE_TOLERANCE_UM = 1e-6
 
 
 def _measurement(value, measure):
@@ -247,20 +250,21 @@ def _local_scores(groups, evaluated, scores, y, rows, spec):
     displaced = defaultdict(lambda: defaultdict(list))
     if (shift := spec["shift_um"]) is not None:
         for section, seq in groupby(range(len(rows)), key=lambda i: rows[i][0]):
-            ix = list(seq)
+            ix = np.asarray(list(seq))
             if not evaluated[ix[0]]:
                 continue
-            lookup = {rows[i][3]: i for i in ix}
+            centres = np.asarray([rows[i][3] for i in ix])
+            tree = cKDTree(centres)
+            # WHY: centres scaled from pixels carry rounding error, so equality loses pairs. The
+            # bound stays below the shift so that no tile is its own partner.
+            bound = min(CENTRE_TOLERANCE_UM, shift / 2)
             matched = []
-            for dx, dy in [(shift, 0), (0, shift)]:
-                pairs = [
-                    (i, lookup[(x + dx, y0 + dy)])
-                    for (x, y0), i in lookup.items()
-                    if (x + dx, y0 + dy) in lookup
-                ]
-                if len(pairs) < spec["min_shift_pairs"]:
+            for displacement in [(shift, 0), (0, shift)]:
+                _, partner = tree.query(centres + displacement, distance_upper_bound=bound)
+                found = partner < len(ix)
+                if found.sum() < spec["min_shift_pairs"]:
                     continue
-                a, b = np.asarray(pairs).T
+                a, b = ix[found], ix[partner[found]]
                 aligned, shifted = _rho(scores[1][a], y[a]), _rho(scores[1][a], y[b])
                 if aligned is not None and shifted is not None:
                     matched.append((aligned, shifted))

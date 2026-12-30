@@ -5,6 +5,9 @@ import sys
 import unittest
 from pathlib import Path
 
+import numpy as np
+from scipy.stats import spearmanr
+
 WORKERS = Path(__file__).resolve().parents[2] / "workers/python"
 sys.path.insert(0, str(WORKERS))
 from marklab_worker_support import versions
@@ -170,6 +173,68 @@ class TestRegionalAssay(unittest.TestCase):
         )
         self.assertEqual(result["within"]["full_concordance"]["estimate"], 1)
         self.assertAlmostEqual(result["between"]["full_spearman"], 1)
+
+    def test_displaced_control_pairs_every_tile_at_any_pixel_size(self):
+        tiles, displacement, tile_px = 30, 2, 512
+        rng = np.random.default_rng(12)
+        score = rng.normal(size=(tiles, tiles))
+        measured = score + rng.normal(size=(tiles, tiles))
+        near, far = slice(None, -displacement), slice(displacement, None)
+        every = slice(None)
+        # Pairs by grid index along each axis, so the expected values use no coordinates.
+        along = [((near, every), (far, every)), ((every, near), (every, far))]
+        pairs = tiles * (tiles - displacement)
+        expected = {
+            "aligned": np.mean(
+                [
+                    spearmanr(score[here], measured[here], axis=None)[0]
+                    for here, _ in along
+                ]
+            ),
+            "shifted": np.mean(
+                [
+                    spearmanr(score[here], measured[there], axis=None)[0]
+                    for here, there in along
+                ]
+            ),
+        }
+        base = evaluate()
+        spec = {k: base[k] for k in ("assay", "support", "within", "seed")}
+        for um_per_px in (0.25, 0.4418, 0.263):
+            regions = [
+                dict(
+                    id=f"{i}-{j}",
+                    assay_id=f"{i}-{j}",
+                    center_um=[
+                        (i + 0.5) * tile_px * um_per_px,
+                        (j + 0.5) * tile_px * um_per_px,
+                    ],
+                    features=[0.0, score[i, j]],
+                    measurement=measured[i, j],
+                )
+                for i in range(tiles)
+                for j in range(tiles)
+            ]
+            section = {**base["sections"][0], "regions": regions}
+            for required, patients in [(pairs, 1), (pairs + 1, 0)]:
+                with self.subTest(um_per_px=um_per_px, required=required):
+                    control = analyze(
+                        dict(
+                            operation="score",
+                            score_names=["constant", "signal"],
+                            sections=[section],
+                            shift_um=displacement * tile_px * um_per_px,
+                            min_shift_pairs=required,
+                            bootstrap=0,
+                            **spec,
+                        )
+                    )["spatial_control"]
+                    self.assertEqual(control["shifted"]["n"], patients)
+                    if patients:
+                        for name, value in expected.items():
+                            self.assertAlmostEqual(
+                                control[name]["estimate"], value, places=12
+                            )
 
     def test_barcode_disagreement_and_polygon_hole(self):
         request = dict(

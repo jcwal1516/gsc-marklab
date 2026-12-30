@@ -13,7 +13,10 @@ import mofapy2
 import numpy as np
 import scipy
 
-from marklab_worker_support.factor_models import align_factor_signs
+from marklab_worker_support.factor_models import (
+    align_factor_signs,
+    observed_feature_standardization,
+)
 from marklab_worker_support.mofa import train_mofa
 from marklab_worker_support.protocol import (
     CONTRACT_ERRORS,
@@ -26,28 +29,7 @@ from marklab_worker_support.protocol import (
     sha256_hex,
     write_result,
 )
-from marklab_worker_support.standardization import inactive_mask, inactive_names, scatter_rows
-
-
-def observed_standardization(values, observed):
-    """Observed-entry means and SDs, and the inactive flags of the shared rule.
-
-    Every feature needs eight observed entries; that is checked first. At least one feature
-    must be active; an active feature must have a finite positive SD.
-    """
-    means = np.empty(values.shape[1])
-    scales = np.empty(values.shape[1])
-    for feature in range(values.shape[1]):
-        observed_values = values[:, feature][observed[:, feature]]
-        if len(observed_values) < 8:
-            raise ContractError("every matrix feature requires eight observed entries")
-        means[feature] = observed_values.mean()
-        scales[feature] = observed_values.std(ddof=0)
-    inactive = inactive_mask(values, means, observed)
-    active_scales = scales[~inactive]
-    if inactive.all() or np.any(active_scales <= 0.0) or not np.isfinite(active_scales).all():
-        raise ContractError("every matrix feature must vary")
-    return means, scales, inactive
+from marklab_worker_support.standardization import inactive_names, scatter_rows
 
 
 def masked_entry_predictions(request, rows, values, observed, means, scales, moments, inactive):
@@ -107,7 +89,9 @@ def main() -> None:
     rows = request["rows"]
     values = np.asarray([row["values"] for row in rows], dtype=float)
     observed = np.asarray([row["observed"] for row in rows], dtype=bool)
-    means, scales, inactive = observed_standardization(values, observed)
+    if np.any(observed.sum(axis=0) < 8):
+        raise ContractError("every matrix feature requires eight observed entries")
+    means, scales, inactive = observed_feature_standardization(values, observed, "matrix")
     # Inactive features are left out of the fit; their loading moments are reported as zero.
     active = ~inactive
     fit_values, fit_observed, fit_means, fit_scales = values, observed, means, scales

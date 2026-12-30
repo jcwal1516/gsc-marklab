@@ -326,6 +326,8 @@ def active_design(spec):
         candidate["kind"] for candidate in candidates
     ) != {"roi", "stain", "landmark"}:
         raise ContractError("unique candidates from every active-design family required")
+    if any(candidate["cost"] <= 0 or candidate["information"] <= 0 for candidate in candidates):
+        raise ContractError("active-design candidates need positive cost and information")
     budgets = spec["budgets"]
     posterior = spec["posterior"]
     mean = float(posterior["mean"])

@@ -20,6 +20,7 @@ from marklab_worker_support.protocol import (
     MIB,
     ContractError,
     backend_identity,
+    envelope,
     exact,
     integer,
     is_identifier,
@@ -29,7 +30,6 @@ from marklab_worker_support.protocol import (
     require_versions,
     run_worker,
     sha256_hex,
-    validate_backend,
     worker_digests,
     write_result,
 )
@@ -121,7 +121,7 @@ def resolution(raw: Any, path: str) -> dict[str, Any]:
 
 
 def validate(request: Any, lock: str, worker: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -136,17 +136,9 @@ def validate(request: Any, lock: str, worker: str) -> dict[str, Any]:
             "fine",
             "resources",
         },
-        "request",
-    )
-    exact(request["format"], "marklab.pymc_worker_request", "format")
-    integer(request["version"], "version", 1, 1)
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="scipy",
-        version=BACKEND_VERSION,
-        lock_sha256=lock,
-        worker_sha256=worker,
+        "marklab.pymc_worker_request",
+        ("scipy", BACKEND_VERSION, lock, worker),
+        integer_version=True,
     )
     model = obj(
         request["model"],

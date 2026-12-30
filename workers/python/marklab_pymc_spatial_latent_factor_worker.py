@@ -93,7 +93,7 @@ def sample_model(
     coordinates: np.ndarray,
     standardized: np.ndarray,
     observed: np.ndarray,
-) -> tuple[Any, Any, int]:
+) -> tuple[Any, Any, int, dict[str, Any] | None]:
     """Sample the prior predictive and the NUTS posterior of the spatial factor model.
 
     Likelihood: each observed standardized entry ``y_rk ~ Normal(f_r * w_k, noise_sd)``. With
@@ -101,8 +101,8 @@ def sample_model(
     Cholesky factor of a Matern-3/2 covariance over the entity coordinates (plus jitter) and
     ``length_scale_um ~ HalfNormal(length_scale_prior_um)``. With the SPDE prior it is
     ``spde_factor`` and ``range_um ~ HalfNormal(length_scale_prior_um)``. Loadings are
-    ``w_k ~ Normal(0, 1)``. Returns the prior, the posterior, and the number of log lines PyMC
-    wrote while sampling.
+    ``w_k ~ Normal(0, 1)``. Returns the prior, the posterior, the number of log lines PyMC wrote
+    while sampling, and the SPDE mesh if one was used.
     """
     mesh = spde_mesh(request, coordinates)
     rows = len(coordinates)

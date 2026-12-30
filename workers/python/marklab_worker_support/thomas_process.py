@@ -38,6 +38,8 @@ TARGET_ACCEPTANCE = 0.44
 DISPLACEMENT_TARGET_ACCEPTANCE = 0.3
 CANCELLATION_RATIO = 1e-9
 UNIFORM_BIRTH_SHARE = 0.5
+MAXIMUM_POISSON_MEAN = np.iinfo(np.int64).max - 10.0 * math.sqrt(np.iinfo(np.int64).max)
+"""Largest mean NumPy's Poisson sampler accepts; its draws exceed every size limit used here."""
 LOG_LIMIT = 300.0
 """Log parameters and ``log tau`` outside ``(-LOG_LIMIT, LOG_LIMIT)`` have zero target density."""
 
@@ -536,7 +538,7 @@ def run_chain(patterns, model, sampler, capacity, chain):
 def simulate_pattern(rng, kappa, mu, sigma, window, dilation, maximum_points):
     """Simulate the truncated Thomas model; return ``None`` when it exceeds ``maximum_points``."""
     region = parent_region(window, dilation)
-    parent_count = rng.poisson(kappa * box_area(region))
+    parent_count = rng.poisson(min(kappa * box_area(region), MAXIMUM_POISSON_MEAN))
     if parent_count > 4 * maximum_points + 1000:
         return None
     parents = np.column_stack(
@@ -545,8 +547,9 @@ def simulate_pattern(rng, kappa, mu, sigma, window, dilation, maximum_points):
             rng.uniform(region[2], region[3], parent_count),
         ]
     )
-    offspring = rng.poisson(mu, parent_count)
-    total = int(offspring.sum())
+    offspring = rng.poisson(min(mu, MAXIMUM_POISSON_MEAN), parent_count)
+    # WHY: an int64 sum of extreme counts wraps; every total within the limit is exact as a float.
+    total = int(offspring.sum(dtype=np.float64))
     if total > 50 * maximum_points + 10_000:
         return None
     points = np.repeat(parents, offspring, axis=0) + rng.normal(0.0, sigma, (total, 2))

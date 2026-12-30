@@ -18,10 +18,10 @@ from marklab_worker_support import ordered_results, versions
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
+    envelope,
     obj,
     require_versions,
     run_worker,
-    validate_backend,
 )
 
 # Rust re-serializes one CSV file of at most 16 MiB with at most 500 patient rows and 16 models.
@@ -31,20 +31,11 @@ MAXIMUM_REQUEST_BYTES = 100 * MIB
 
 
 def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {"format", "version", "backend", "patients", "model_names", "resources"},
-        "request",
-    )
-    if request["format"] != "marklab.scipy_predictive_stacking_request" or request["version"] != 1:
-        raise ContractError("request identity differs")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="scipy",
-        version=versions.SCIPY,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        "marklab.scipy_predictive_stacking_request",
+        ("scipy", versions.SCIPY, lock_digest, worker_digest),
     )
     patients = request["patients"]
     model_names = request["model_names"]

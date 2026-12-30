@@ -36,21 +36,16 @@ def squared_distance(left, right):
 
 def select_landmarks(points, count):
     selected = [0]
+    nearest = [squared_distance(point, points[0]) for point in points]
     while len(selected) < count:
-        best_index = None
-        best_distance = -1.0
-        for index, point in enumerate(points):
-            if index in selected:
-                continue
-            distance = min(squared_distance(point, points[chosen]) for chosen in selected)
-            if distance > best_distance:
-                best_index = index
-                best_distance = distance
-        selected.append(best_index)
-    coverage_square = max(
-        min(squared_distance(point, points[chosen]) for chosen in selected) for point in points
-    )
-    return selected, math.sqrt(coverage_square)
+        remaining = (index for index in range(len(points)) if index not in selected)
+        chosen = max(remaining, key=nearest.__getitem__)
+        selected.append(chosen)
+        nearest = [
+            min(distance, squared_distance(point, points[chosen]))
+            for distance, point in zip(nearest, points, strict=True)
+        ]
+    return selected, math.sqrt(max(nearest))
 
 
 def filtration_result(tree, request, landmark_ids):

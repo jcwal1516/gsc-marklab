@@ -16,10 +16,10 @@ from marklab_worker_support import ordered_results, versions
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
+    envelope,
     obj,
     require_versions,
     run_worker,
-    validate_backend,
 )
 
 # Rust re-serializes a source and a target CSV file of at most 16 MiB each (at most 64 rows each)
@@ -30,7 +30,7 @@ MAXIMUM_REQUEST_BYTES = 193 * MIB
 
 
 def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
-    request = obj(
+    request = envelope(
         request,
         {
             "format",
@@ -43,17 +43,8 @@ def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, An
             "epsilon",
             "resources",
         },
-        "request",
-    )
-    if request["format"] != "marklab.scipy_partial_transport_request" or request["version"] != 1:
-        raise ContractError("request identity differs")
-    validate_backend(
-        request["backend"],
-        "backend",
-        name="scipy",
-        version=versions.SCIPY,
-        lock_sha256=lock_digest,
-        worker_sha256=worker_digest,
+        "marklab.scipy_partial_transport_request",
+        ("scipy", versions.SCIPY, lock_digest, worker_digest),
     )
     for support in ("source", "target"):
         if not isinstance(request[support], list) or not 1 <= len(request[support]) <= 64:

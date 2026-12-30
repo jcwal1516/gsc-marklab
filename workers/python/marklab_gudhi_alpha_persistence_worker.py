@@ -21,6 +21,7 @@ from marklab_worker_support.protocol import (
     read_request,
     require_versions,
     run_worker,
+    sha256_digest,
     sha256_hex,
     write_result,
 )
@@ -30,16 +31,6 @@ from marklab_worker_support.topology import (
     persistence_by_dimension,
     sorted_filtration,
 )
-
-
-def strict_sha256(value, label):
-    """Require a 64-character string that parses as hexadecimal."""
-    if not isinstance(value, str) or len(value) != 64:
-        raise ContractError(f"{label} must be a SHA-256 hex digest")
-    try:
-        int(value, 16)
-    except ValueError as error:
-        raise ContractError(f"{label} must be a SHA-256 hex digest") from error
 
 
 def validate_request(request):
@@ -54,8 +45,8 @@ def validate_request(request):
         "MIT_with_GPLv3_CGAL_alpha_complex_dependency",
         "backend.license",
     )
-    strict_sha256(backend["environment_lock_sha256"], "environment lock")
-    strict_sha256(backend["worker_sha256"], "worker")
+    sha256_digest(backend["environment_lock_sha256"], "backend.environment_lock_sha256")
+    sha256_digest(backend["worker_sha256"], "backend.worker_sha256")
     if len(request["points"]) < 3 or len(request["points"]) > 10_000:
         raise ContractError("point count is outside the worker bound")
     if request["maximum_simplices"] < 7 or request["maximum_simplices"] > 1_000_000:

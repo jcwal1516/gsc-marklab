@@ -19,7 +19,6 @@ Sinkhorn. Each of three starting plans is fitted; the lowest objective is report
 
 from __future__ import annotations
 
-import json
 import math
 import sys
 from pathlib import Path
@@ -30,21 +29,16 @@ sys.path.append(str(Path(__file__).resolve().parent))
 import numpy as np
 import ot
 
-from marklab_worker_support import fused_gromov, versions
+from marklab_worker_support import fused_gromov, ordered_results, versions
 from marklab_worker_support.protocol import (
     MIB,
     ContractError,
-    exact,
+    envelope,
     integer,
     number,
     obj,
-    read_request,
     require_versions,
     run_worker,
-    sha256_hex,
-    validate_backend,
-    worker_digests,
-    write_result,
 )
 
 # The same 16 MiB input bound and growth argument as the partial FGW worker.
@@ -72,16 +66,12 @@ OBJECTIVE_RELATIVE_TOLERANCE = 1e-8
 
 
 def validate(request: Any, lock_sha256: str, worker_sha256: str) -> dict[str, Any]:
-    request = obj(request, REQUEST_KEYS, "request")
-    exact(request["format"], "marklab.pot_unbalanced_fused_gromov_wasserstein_request", "format")
-    exact(request["version"], 1, "request.version")
-    validate_backend(
-        request["backend"],
-        "request.backend",
-        name="pot",
-        version=versions.POT,
-        lock_sha256=lock_sha256,
-        worker_sha256=worker_sha256,
+    request = envelope(
+        request,
+        REQUEST_KEYS,
+        "marklab.pot_unbalanced_fused_gromov_wasserstein_request",
+        ("pot", versions.POT, lock_sha256, worker_sha256),
+        backend_path="request.backend",
     )
     for support in ("source", "target"):
         rows = request[support]
@@ -107,8 +97,6 @@ def validate(request: Any, lock_sha256: str, worker_sha256: str) -> dict[str, An
     number(request["inner_tolerance"], "inner_tolerance", 1e-15, 1.0)
     integer(request["maximum_iterations"], "maximum_iterations", 1, 10_000)
     integer(request["maximum_inner_iterations"], "maximum_inner_iterations", 1, 100_000)
-    integer(request["resources"]["maximum_output_bytes"], "maximum_output_bytes", 1, 16 * MIB)
-    integer(request["resources"]["timeout_seconds"], "resources.timeout", 1, 3_600)
     return request
 
 
@@ -270,18 +258,12 @@ def fit_all(request: dict[str, Any], problem: tuple[np.ndarray, ...]) -> list[di
         ]
 
 
-def main() -> None:
-    require_versions(pot=ot.__version__)
-    lock_digest, worker_digest = worker_digests(__file__)
-    raw = read_request(MAXIMUM_REQUEST_BYTES)
-    request = validate(json.loads(raw), lock_digest, worker_digest)
+def run(request: dict[str, Any]) -> dict[str, Any]:
     fits = fit_all(request, fused_gromov.problem(request))
+    if not all(math.isfinite(fit["objective"]["total"]) for fit in fits):
+        raise ContractError("unbalanced FGW objective is not finite")
     best = min(fits, key=lambda fit: fit["objective"]["total"])
-    result = {
-        "format": "marklab.pot_unbalanced_fused_gromov_wasserstein_worker_result",
-        "version": 1,
-        "backend": request["backend"],
-        "request_sha256": sha256_hex(raw),
+    return {
         "fit_state": "complete" if best["converged"] else "nonconverged",
         "best_initialization": best["initialization"],
         "initialization_sensitivity": fits,
@@ -290,13 +272,16 @@ def main() -> None:
         ),
         "claim_status": "ensemble_descriptive_alignment_not_correspondence",
     }
-    if not all(math.isfinite(fit["objective"]["total"]) for fit in fits):
-        raise ContractError("unbalanced FGW objective is not finite")
-    write_result(
-        result,
-        max_bytes=int(request["resources"]["maximum_output_bytes"]),
-        sort_keys=False,
-        newline=False,
+
+
+def main() -> None:
+    require_versions(pot=ot.__version__)
+    ordered_results.serve(
+        __file__,
+        MAXIMUM_REQUEST_BYTES,
+        validate,
+        run,
+        "marklab.pot_unbalanced_fused_gromov_wasserstein_worker_result",
     )
 
 

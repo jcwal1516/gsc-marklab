@@ -34,6 +34,8 @@ from marklab_worker_support.protocol import (
     serve,
 )
 
+PREDICTIVE_BLOCK_VALUES = 4_000_000
+
 
 def validate(request: Any, lock_digest: str, worker_digest: str) -> dict[str, Any]:
     request = envelope(
@@ -185,19 +187,19 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
     for chain in range(config["chains"]):
         stages = []
         prior_beta = 0.0
-        for stage_index in range(beta_values.shape[1]):
-            beta = float(beta_values[chain, stage_index])
+        for stage_index in range(len(beta_values[chain])):
+            beta = float(beta_values[chain][stage_index])
             if not math.isfinite(beta):
                 continue
-            ess = float(ess_values[chain, stage_index])
-            acceptance = float(acceptance_values[chain, stage_index])
-            ancestors = [int(value) for value in ancestor_values[chain, stage_index]]
+            ess = float(ess_values[chain][stage_index])
+            acceptance = float(acceptance_values[chain][stage_index])
+            ancestors = [int(value) for value in ancestor_values[chain][stage_index]]
             ancestry_valid = (
                 ancestry_valid
                 and len(ancestors) == config["particles"]
                 and all(0 <= value < config["particles"] for value in ancestors)
             )
-            prior_finite = prior_finite and bool(prior_values[chain, stage_index])
+            prior_finite = prior_finite and bool(prior_values[chain][stage_index])
             if not beta > prior_beta:
                 raise ContractError("SMC beta path is not strictly increasing")
             prior_beta = beta
@@ -228,16 +230,19 @@ def fit(config: dict[str, Any], request_sha: str, lock_sha: str, worker_sha: str
         )
     flat_particles = particles.reshape(-1)
     rng = np.random.default_rng(seed_for(config["seed"], "predictive"))
-    predictive = rng.normal(
-        flat_particles[:, None],
-        config["known_sigma"],
-        size=(flat_particles.size, config["observations"].size),
-    )
-    replicated_means = predictive.mean(axis=1)
+    observation_count = config["observations"].size
+    replicated_means = np.empty(flat_particles.size)
+    predictive_finite = True
+    block = max(1, PREDICTIVE_BLOCK_VALUES // observation_count)
+    for start in range(0, flat_particles.size, block):
+        rows = slice(start, start + block)
+        means = flat_particles[rows, None]
+        predictive = rng.normal(means, config["known_sigma"], size=(len(means), observation_count))
+        replicated_means[rows] = predictive.mean(axis=1)
+        predictive_finite = predictive_finite and bool(np.isfinite(predictive).all())
     observed_mean = float(config["observations"].mean())
     evidence_array = np.asarray(chain_evidence)
     posterior_finite = bool(np.isfinite(flat_particles).all())
-    predictive_finite = bool(np.isfinite(predictive).all())
     evidence_finite = bool(np.isfinite(evidence_array).all())
     complete = (
         prior_finite
